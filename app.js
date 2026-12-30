@@ -1872,6 +1872,9 @@
     latestTunnelSnapshot = snap;
 
     const status = snap.status || 'disconnected';
+    const isDnsPending = status === 'connected' && snap.dnsReady === false;
+    const isDnsTimeout = isDnsPending && snap.dnsStatus === 'timeout';
+    const isFullyConnected = status === 'connected' && !isDnsPending;
     const hdrBtn = document.getElementById('btnOpenTunnelModal');
     if (hdrBtn) {
       hdrBtn.classList.remove('is-connected', 'is-starting', 'is-disconnected', 'is-error');
@@ -1879,10 +1882,14 @@
       const txt = hdrBtn.querySelector('.tunnel-btn-text');
       if (dot) dot.classList.remove('is-connected', 'is-starting', 'is-disconnected', 'is-error');
 
-      if (status === 'connected') {
+      if (isFullyConnected) {
         hdrBtn.classList.add('is-connected');
         if (dot) dot.classList.add('is-connected');
         if (txt) txt.textContent = '外網已連線';
+      } else if (isDnsPending) {
+        hdrBtn.classList.add('is-starting');
+        if (dot) dot.classList.add('is-starting');
+        if (txt) txt.textContent = isDnsTimeout ? 'DNS 延遲中' : 'DNS 生效中...';
       } else if (status === 'starting') {
         hdrBtn.classList.add('is-starting');
         if (dot) dot.classList.add('is-starting');
@@ -1906,19 +1913,24 @@
     const btnRestart = document.getElementById('btnTunnelRestart');
     const btnStop = document.getElementById('btnTunnelStop');
     const connectedBox = document.getElementById('tunnelConnectedBox');
+    const dnsPendingBanner = document.getElementById('tunnelDnsPendingBanner');
+    const dnsPendingDesc = document.getElementById('tunnelDnsPendingDesc');
 
     if (card) {
       card.classList.remove('is-connected', 'is-error');
-      if (status === 'connected') card.classList.add('is-connected');
+      if (isFullyConnected) card.classList.add('is-connected');
       else if (status === 'error') card.classList.add('is-error');
     }
     if (cardDot) {
       cardDot.classList.remove('is-connected', 'is-starting', 'is-disconnected', 'is-error');
-      cardDot.classList.add(`is-${status === 'connected' ? 'connected' : status === 'starting' ? 'starting' : status === 'error' ? 'error' : 'disconnected'}`);
+      const dotState = isFullyConnected ? 'connected' : (status === 'starting' || isDnsPending) ? 'starting' : status === 'error' ? 'error' : 'disconnected';
+      cardDot.classList.add(`is-${dotState}`);
     }
 
     if (cardStatusText) {
-      if (status === 'connected') cardStatusText.textContent = '🟢 外網穿透已連線（員工手機可直接掃碼連入）';
+      if (isFullyConnected) cardStatusText.textContent = '🟢 外網穿透已連線（DNS 已生效，員工手機可直接掃碼連入）';
+      else if (isDnsTimeout) cardStatusText.textContent = '🟠 通道已建立，但 Cloudflare DNS 尚未回應（建議點擊換新網址）';
+      else if (isDnsPending) cardStatusText.textContent = '🟡 通道已建立，正在等待 Cloudflare DNS 生效中…';
       else if (status === 'starting') cardStatusText.textContent = '🟡 正在建立 Cloudflare 安全穿透隧道...';
       else if (status === 'error') cardStatusText.textContent = '🔴 外網穿透啟動失敗';
       else cardStatusText.textContent = '⚪ 外網未開啟（目前僅限店內電腦 / 同網域存取）';
@@ -1926,13 +1938,20 @@
 
     if (cardMetaText) {
       if (status === 'connected') {
-        const modeLabel = snap.mode === 'adopted' ? '已接管現有程序' : '系統內建託管';
+        const modeLabel = snap.tunnelKind === 'named'
+          ? '固定網域 (Named Tunnel)'
+          : (snap.mode === 'adopted' ? '已接管現有程序 (Quick)' : '系統內建託管 (Quick)');
+        const dnsBadge = isFullyConnected
+          ? '<span style="color:#34d399;font-weight:700;">DNS 已生效</span>'
+          : (isDnsTimeout
+            ? '<span style="color:#f97316;font-weight:700;">DNS 逾時未回應</span>'
+            : '<span style="color:#f59e0b;font-weight:700;">等待 DNS 發布中…</span>');
         const sec = snap.startedAt ? Math.floor((Date.now() - new Date(snap.startedAt).getTime()) / 1000) : (snap.uptimeSec || 0);
-        cardMetaText.innerHTML = `模式：<strong>${modeLabel}</strong> ｜ PID：<code>${snap.pid || '-'}</code> ｜ 已運行：<code id="tunnelLiveUptime">${formatDurationHMS(sec)}</code>`;
+        cardMetaText.innerHTML = `模式：<strong>${modeLabel}</strong> ｜ 狀態：${dnsBadge} ｜ PID：<code>${snap.pid || '-'}</code> ｜ 已運行：<code id="tunnelLiveUptime">${formatDurationHMS(sec)}</code>`;
       } else if (status === 'error') {
         cardMetaText.innerHTML = `<span style="color:#f87171;">❌ ${safeText(snap.lastError || '無法連接 Cloudflare 節點，請確認店內網路')}</span>`;
       } else if (status === 'starting') {
-        cardMetaText.textContent = '⏳ 正在向 Cloudflare Edge 申請 trycloudflare.com 加密網址，約需 2～5 秒...';
+        cardMetaText.textContent = '⏳ 正在連接 Cloudflare Edge 節點並建立安全穿透，約需 2～5 秒...';
       } else {
         cardMetaText.textContent = '點擊右側「🚀 一鍵開啟外網連線」即可產生加密外網入口與員工掃碼 QR Code。';
       }
@@ -1942,8 +1961,22 @@
       btnStart.style.display = (status === 'disconnected' || status === 'error') ? 'inline-flex' : 'none';
       btnStart.disabled = status === 'starting';
     }
-    if (btnRestart) btnRestart.style.display = status === 'connected' ? 'inline-flex' : 'none';
+    if (btnRestart) {
+      btnRestart.style.display = status === 'connected' ? 'inline-flex' : 'none';
+      btnRestart.textContent = snap.tunnelKind === 'named' ? '🔄 重新連線' : '🔄 換新網址';
+    }
     if (btnStop) btnStop.style.display = (status === 'connected' || status === 'starting') ? 'inline-flex' : 'none';
+
+    if (dnsPendingBanner) {
+      dnsPendingBanner.style.display = isDnsPending ? 'block' : 'none';
+      if (dnsPendingDesc) {
+        dnsPendingDesc.innerHTML = isDnsTimeout
+          ? 'Cloudflare DNS 超過 6 分鐘仍未解析到此網址（可能為免費 Quick Tunnel 暫時異常），建議點擊上方「🔄 換新網址」重取新網址，或改用固定網域 Named Tunnel。'
+          : (snap.tunnelKind === 'named'
+            ? '正在確認固定網域 DNS 解析狀態，請確認 Cloudflare Zero Trust 已建立對應 Public Hostname 指向 <code>http://127.0.0.1:3000</code>。'
+            : '免費 <code>trycloudflare.com</code> 網址偶爾需 1～4 分鐘完成 DNS 發布；生效後會自動轉綠燈並同步推播至 LINE Webhook（建議等轉綠燈後再掃碼，避免手機快取「找不到網站」）。');
+      }
+    }
 
     if (connectedBox) {
       if (status === 'connected' && snap.publicUrl) {
@@ -2395,6 +2428,26 @@
         setVal('sysSetLineSecret', '');
         setChk('sysSetAutoStartTunnel', s.auto_start_tunnel);
         setChk('sysSetAutoUpdateLine', s.auto_update_line_webhook !== false);
+        setVal('sysSetCfTunnelHostname', s.cf_tunnel_hostname || '');
+        setVal('sysSetCfTunnelToken', '');
+        setChk('sysSetClearCfTunnelToken', false);
+
+        const cfBadge = document.getElementById('sysSetCfTunnelBadge');
+        if (cfBadge) {
+          if (s.cf_tunnel_hostname && s.has_cf_tunnel_token) {
+            cfBadge.style.background = 'rgba(16,185,129,0.16)';
+            cfBadge.style.color = '#34d399';
+            cfBadge.textContent = `🟢 已啟用固定網域：${s.cf_tunnel_hostname}`;
+          } else if (s.cf_tunnel_hostname || s.has_cf_tunnel_token) {
+            cfBadge.style.background = 'rgba(245,158,11,0.16)';
+            cfBadge.style.color = '#f59e0b';
+            cfBadge.textContent = '🟡 尚缺網域或 Token（需兩欄皆填才啟用固定網域）';
+          } else {
+            cfBadge.style.background = 'rgba(148,163,184,0.18)';
+            cfBadge.style.color = 'var(--text-muted)';
+            cfBadge.textContent = '⚪ 未設定（使用免費 trycloudflare.com）';
+          }
+        }
 
         setVal('sysSetAiProvider', s.ai_provider || 'auto');
         setVal('sysSetAiModel', s.ai_model || '');
@@ -2603,6 +2656,9 @@
         line_channel_secret: document.getElementById('sysSetLineSecret')?.value?.trim() || '',
         auto_start_tunnel: Boolean(document.getElementById('sysSetAutoStartTunnel')?.checked),
         auto_update_line_webhook: Boolean(document.getElementById('sysSetAutoUpdateLine')?.checked),
+        cf_tunnel_hostname: document.getElementById('sysSetCfTunnelHostname')?.value?.trim() || '',
+        cf_tunnel_token: document.getElementById('sysSetCfTunnelToken')?.value?.trim() || '',
+        clear_cf_tunnel_token: Boolean(document.getElementById('sysSetClearCfTunnelToken')?.checked),
         ai_provider: document.getElementById('sysSetAiProvider')?.value || 'auto',
         ai_model: document.getElementById('sysSetAiModel')?.value?.trim() || '',
         ai_api_key: document.getElementById('sysSetAiApiKey')?.value?.trim() || '',

@@ -1005,7 +1005,7 @@
     }
   </style>
 
-  <link rel="stylesheet" href="/styles.css?v=20261231c" />
+  <link rel="stylesheet" href="/styles.css?v=20261231d" />
 </head>
 
 <body>
@@ -1890,6 +1890,12 @@
 
       <!-- 連線成功區：QR Code + 連結複製 + 外部自動通知 -->
       <div id="tunnelConnectedBox" style="display:none;margin-top:14px;">
+        <div id="tunnelDnsPendingBanner" style="display:none;margin-bottom:12px;padding:10px 14px;border-radius:12px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);font-size:12.5px;line-height:1.6;">
+          <strong style="color:#f59e0b;">🟡 通道已建立，正在等待 Cloudflare DNS 全球生效…</strong>
+          <div id="tunnelDnsPendingDesc" class="small" style="margin-top:3px;color:var(--text-main);">
+            免費 <code>trycloudflare.com</code> 網址偶爾需 1～4 分鐘完成 DNS 發布；生效後會自動轉綠燈並同步推播至 LINE Webhook（建議等轉綠燈後再掃碼，避免手機快取「找不到網站」）。
+          </div>
+        </div>
         <div class="tunnel-qr-grid">
           <!-- 左側：即時高對比 QR Code 卡片 -->
           <div class="tunnel-qr-column">
@@ -1968,6 +1974,30 @@
 
           <label class="tunnel-field-label">Firebase / 雲端設定 JSON (<code>firebase_config</code>，選填)</label>
           <textarea id="sysSetFirebaseConfig" rows="3" placeholder='{"apiKey":"...", "databaseURL":"https://..."}' style="font-family:monospace;font-size:12px;width:100%;box-sizing:border-box;"></textarea>
+        </div>
+
+        <div class="tunnel-setting-card" style="grid-column: 1 / -1;">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <h4 style="margin:0;font-size:14px;color:#0ea5e9;">🌐 Cloudflare Named Tunnel 固定網域（選填 · 正式營業零延遲推薦）</h4>
+            <span id="sysSetCfTunnelBadge" class="tag" style="font-size:11px;">⚪ 未設定（使用免費 trycloudflare.com）</span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(240px, 1fr));gap:10px;">
+            <div>
+              <label class="tunnel-field-label">固定外網網域 (<code>cf_tunnel_hostname</code>)</label>
+              <input id="sysSetCfTunnelHostname" placeholder="例如：https://schedule.yourcafe.com（留空使用免費隨機網址）" style="margin:0;" />
+            </div>
+            <div>
+              <label class="tunnel-field-label">Cloudflare Tunnel Token (<code>cf_tunnel_token</code> · AES-256 加密儲存)</label>
+              <input id="sysSetCfTunnelToken" type="password" autocomplete="new-password" placeholder="若不修改請留空；於 Zero Trust 取得 Token" style="margin:0;" />
+              <label style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:11.5px;cursor:pointer;color:var(--text-muted);">
+                <input type="checkbox" id="sysSetClearCfTunnelToken" style="width:auto;margin:0;" />
+                <span>清除已儲存的 Tunnel Token（切回免費臨時網址）</span>
+              </label>
+            </div>
+          </div>
+          <div class="small muted" style="margin-top:6px;font-size:11.5px;line-height:1.5;">
+            💡 需自備免費 Cloudflare 帳號與網域：至 <strong>Cloudflare Zero Trust → Networks → Tunnels</strong> 建立 Tunnel 並設定 Public Hostname 指向 <code>http://127.0.0.1:3000</code>；填入後重啟外網即可永久使用固定網址、免等待 DNS 發布。
+          </div>
         </div>
 
         <div class="tunnel-setting-card" style="grid-column: 1 / -1;">
@@ -5856,7 +5886,7 @@
 
 
 
-<script src="/app.js?v=20261231c"></script>
+<script src="/app.js?v=20261231d"></script>
 </body>
 
 </html>

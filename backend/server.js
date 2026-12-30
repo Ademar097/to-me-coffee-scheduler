@@ -533,8 +533,10 @@ app.use((req, res, next) => {
   next();
 });
 
+let configuredTunnelOrigin = null;
+
 // 🛡️ 嚴格 CORS 白名單：拒絕惡意第三方網站透過瀏覽器跨站存取本機 localhost:3000 API
-function isAllowedCorsOrigin(origin) {
+function isAllowedCorsOrigin(origin, req = null) {
   if (!origin) return true;
   try {
     const parsed = new URL(origin);
@@ -544,19 +546,32 @@ function isAllowedCorsOrigin(origin) {
     if (typeof tunnelManager !== 'undefined' && tunnelManager && tunnelManager.publicUrl) {
       if (parsed.origin === new URL(tunnelManager.publicUrl).origin) return true;
     }
+    if (configuredTunnelOrigin && parsed.origin === configuredTunnelOrigin) return true;
+    // 同源外網 Cloudflare Tunnel 保底：經由 Cloudflare 轉發且 Origin 主機完全等同於請求 Host（避免啟動初期或接管瞬間誤擋 403）
+    if (req && req.headers && req.headers['cf-ray'] && parsed.protocol === 'https:') {
+      const reqHost = String(req.headers.host || '').trim().toLowerCase();
+      if (reqHost && parsed.host.toLowerCase() === reqHost) {
+        if (host.endsWith('.trycloudflare.com') || (configuredTunnelOrigin && parsed.origin === configuredTunnelOrigin)) {
+          return true;
+        }
+      }
+    }
   } catch (e) {}
   return false;
 }
 
-app.use(cors({
-  origin: (origin, cb) => cb(null, isAllowedCorsOrigin(origin)),
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Webhook-Secret']
+app.use(cors((req, cb) => {
+  const origin = req.headers.origin;
+  cb(null, {
+    origin: isAllowedCorsOrigin(origin, req),
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Webhook-Secret']
+  });
 }));
-// 額外阻擋未經許可跨站來源的寫入請求（LINE Webhook 無 Origin 不受影響）
+// 額外阻擋未經許可跨站來源的請求（LINE Webhook 無 Origin 不受影響）
 app.use((req, res, next) => {
   const origin = req.headers.origin;
-  if (origin && !isAllowedCorsOrigin(origin)) {
+  if (origin && !isAllowedCorsOrigin(origin, req)) {
     return res.status(403).json({ error: 'Forbidden: 拒絕未授權的跨站來源請求' });
   }
   next();
@@ -591,7 +606,8 @@ const SKIP_SANITIZE_KEYS = new Set([
   'channelSecret',
   'ai_api_key',
   'line_channel_token',
-  'line_channel_secret'
+  'line_channel_secret',
+  'cf_tunnel_token'
 ]);
 
 function sanitizeDeep(obj) {
@@ -4140,12 +4156,68 @@ const DEFAULT_SYSTEM_SETTINGS = {
   firebase_config: '',
   auto_start_tunnel: false,
   auto_update_line_webhook: true,
+  cf_tunnel_hostname: '',
+  cf_tunnel_token_enc: '',
   ai_provider: 'auto',
   ai_api_base_url: '',
   ai_model: '',
   ai_local_dir: '',
   ai_api_key_enc: ''
 };
+
+function normalizeTunnelHostname(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const withScheme = /^https?:\/\//i.test(s) ? s : `https://${s}`;
+  let parsed;
+  try {
+    parsed = new URL(withScheme);
+  } catch (e) {
+    throw new RuleError('固定網域格式不正確，請輸入如 https://schedule.example.com', 400);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new RuleError('Cloudflare Named Tunnel 固定網域必須使用 https://', 400);
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const net = require('net');
+  if (!host || !host.includes('.') || net.isIP(host) !== 0 || !/^[a-z0-9.-]+$/.test(host) || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new RuleError('固定網域必須為有效的公開網域名稱（不可為 IP、本機或私網位址）', 400);
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new RuleError('固定網域僅需填寫網域主體（例如 https://schedule.example.com）', 400);
+  }
+  return parsed.origin;
+}
+
+function getDecryptedCfTunnelToken(data) {
+  const raw = (data && data.systemSettings) || {};
+  if (!raw.cf_tunnel_token_enc) return '';
+  return decryptSecret(raw.cf_tunnel_token_enc, getTokenSecret(data));
+}
+
+function syncConfiguredTunnelOrigin(data) {
+  const rawHost = String(data?.systemSettings?.cf_tunnel_hostname || '').trim();
+  if (!rawHost) {
+    configuredTunnelOrigin = null;
+    return;
+  }
+  try {
+    configuredTunnelOrigin = normalizeTunnelHostname(rawHost);
+  } catch (e) {
+    configuredTunnelOrigin = null;
+  }
+}
+
+function getNamedTunnelOptionsFromData(data) {
+  const token = getDecryptedCfTunnelToken(data);
+  const rawHost = String(data?.systemSettings?.cf_tunnel_hostname || '').trim();
+  if (!token || !rawHost) return null;
+  try {
+    return { token, hostname: normalizeTunnelHostname(rawHost) };
+  } catch (e) {
+    return null;
+  }
+}
 
 function getSafeSystemSettingsView(data) {
   const raw = (data && data.systemSettings) || {};
@@ -4157,6 +4229,8 @@ function getSafeSystemSettingsView(data) {
     firebase_config: raw.firebase_config || '',
     auto_start_tunnel: Boolean(raw.auto_start_tunnel),
     auto_update_line_webhook: raw.auto_update_line_webhook !== undefined ? Boolean(raw.auto_update_line_webhook) : true,
+    cf_tunnel_hostname: raw.cf_tunnel_hostname || '',
+    has_cf_tunnel_token: Boolean(raw.cf_tunnel_token_enc),
     ai_provider: VALID_AI_PROVIDERS.has(raw.ai_provider) ? raw.ai_provider : 'auto',
     ai_api_base_url: raw.ai_api_base_url || '',
     ai_model: raw.ai_model || '',
@@ -4322,11 +4396,14 @@ app.get('/api/tunnel/qrcode', requireAuth(async (req, res) => {
   }
 }));
 
-// POST /api/tunnel/start — 啟動（或重啟）Cloudflare Tunnel 並回傳最新網址與 QR Code
+// POST /api/tunnel/start — 啟動（或重啟）Cloudflare Tunnel（支援 Quick Tunnel 與固定網域 Named Tunnel）並回傳最新網址與 QR Code
 app.post('/api/tunnel/start', requirePermission('manageTunnel', async (req, res) => {
   try {
     const forceRestart = Boolean(req.body && req.body.forceRestart);
-    const snap = await tunnelManager.startTunnel({ forceRestart });
+    const data = await readData();
+    syncConfiguredTunnelOrigin(data);
+    const namedTunnel = getNamedTunnelOptionsFromData(data);
+    const snap = await tunnelManager.startTunnel({ forceRestart, namedTunnel });
     snap.qrDataUrl = snap.publicUrl ? await getOrCreateQrDataUrl(snap.publicUrl) : null;
     res.json(snap);
   } catch (e) {
@@ -4426,6 +4503,19 @@ app.post('/api/system-settings', requirePermission('manageSystem', async (req, r
       ? validateCustomLocalAiDir(rawAiLocalDir, req)
       : (prevSettings.ai_local_dir || '');
 
+    const rawCfHostname = body.cf_tunnel_hostname !== undefined ? String(body.cf_tunnel_hostname).trim() : (prevSettings.cf_tunnel_hostname || '');
+    const cleanCfHostname = rawCfHostname ? normalizeTunnelHostname(rawCfHostname) : '';
+    const incomingCfToken = typeof body.cf_tunnel_token === 'string' ? body.cf_tunnel_token.trim() : '';
+    let nextCfTokenEnc = prevSettings.cf_tunnel_token_enc || '';
+    if (body.clear_cf_tunnel_token) {
+      nextCfTokenEnc = '';
+    } else if (incomingCfToken) {
+      if (incomingCfToken.length < 32 || /\s/.test(incomingCfToken)) {
+        return res.status(400).json({ error: 'Cloudflare Named Tunnel Token 格式不正確，請貼上 Cloudflare Zero Trust 提供的完整 Token' });
+      }
+      nextCfTokenEnc = encryptSecret(incomingCfToken, secKey);
+    }
+
     const incomingAiKey = typeof body.ai_api_key === 'string' ? body.ai_api_key.trim() : '';
     let nextAiKeyEnc = prevSettings.ai_api_key_enc || '';
     if (body.clear_ai_api_key) {
@@ -4441,6 +4531,8 @@ app.post('/api/system-settings', requirePermission('manageSystem', async (req, r
       firebase_config: body.firebase_config !== undefined ? String(body.firebase_config).trim() : (prevSettings.firebase_config || ''),
       auto_start_tunnel: body.auto_start_tunnel !== undefined ? Boolean(body.auto_start_tunnel) : Boolean(prevSettings.auto_start_tunnel),
       auto_update_line_webhook: body.auto_update_line_webhook !== undefined ? Boolean(body.auto_update_line_webhook) : (prevSettings.auto_update_line_webhook !== false),
+      cf_tunnel_hostname: cleanCfHostname,
+      cf_tunnel_token_enc: nextCfTokenEnc,
       ai_provider: cleanAiProvider,
       ai_api_base_url: cleanAiBaseUrl,
       ai_model: cleanAiModel,
@@ -4479,16 +4571,17 @@ app.post('/api/system-settings', requirePermission('manageSystem', async (req, r
       if (nextLineConfig) latest.lineConfig = nextLineConfig;
       return latest;
     });
+    syncConfiguredTunnelOrigin(saved);
 
     // 若設定為自動或本地模型且存在對應資料夾，嘗試在背景拉起本地 llama-server
     if (cleanAiProvider === 'auto' || cleanAiProvider === 'local_qwen') {
       aiEngine.ensureLocalQwenRunning(cleanAiLocalDir, cleanAiModel).catch(() => {});
     }
 
-    // 若目前已有穿透網址，儲存設定後自動觸發一次外部同步
+    // 若目前已有穿透網址且 DNS 已生效，儲存設定後自動觸發一次外部同步（DNS 尚未生效時會由背景監控生效後自動推播）
     let notifyResult = null;
     const snap = await tunnelManager.syncExistingState();
-    if (snap.publicUrl) {
+    if (snap.publicUrl && snap.dnsReady) {
       notifyResult = await notifyExternalServicesOnTunnelChange(snap.publicUrl, 'settings_saved');
       tunnelManager.lastNotifyResult = notifyResult;
     }
@@ -4936,6 +5029,7 @@ function startServer(options = {}) {
       console.log(`Access URLs: ${ips.map(ip => 'http://' + ip).join(' / ')}`);
       console.log(`SQLite DB: ${STORAGE_PATHS.dbPath}`);
       readData().then(async (data) => {
+        syncConfiguredTunnelOrigin(data);
         const aiProvider = data?.systemSettings?.ai_provider || 'auto';
         const customQwenDir = data?.systemSettings?.ai_local_dir || '';
         const preferredModel = data?.systemSettings?.ai_model || '';
@@ -4946,7 +5040,8 @@ function startServer(options = {}) {
         if (snap.status === 'connected' && snap.publicUrl) {
           console.log(`🌐 已自動接管現有 Cloudflare Tunnel: ${snap.publicUrl}`);
         } else if (data?.systemSettings?.auto_start_tunnel) {
-          tunnelManager.startTunnel().catch(err => console.warn('自動啟動 Tunnel 失敗:', err.message));
+          const namedTunnel = getNamedTunnelOptionsFromData(data);
+          tunnelManager.startTunnel({ namedTunnel }).catch(err => console.warn('自動啟動 Tunnel 失敗:', err.message));
         }
       }).catch(() => {});
       resolve({ server: srv, port: listenPort });
