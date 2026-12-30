@@ -214,6 +214,7 @@ class TunnelManager {
       }
 
       this._dnsTimer = setTimeout(probeOnce, DNS_POLL_INTERVAL_MS);
+      if (typeof this._dnsTimer.unref === 'function') this._dnsTimer.unref();
     };
 
     probeOnce();
@@ -538,6 +539,7 @@ class TunnelManager {
    * 停止 Cloudflare Tunnel 子程序（包含清理受管或接管的本機程序）
    */
   async stopTunnel(opts = {}) {
+    this._stopDnsMonitor();
     if (opts && opts.onlyIfManaged && this.mode !== 'managed' && !this.child) {
       return this.getStatusSnapshot();
     }

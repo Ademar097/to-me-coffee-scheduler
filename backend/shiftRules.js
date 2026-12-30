@@ -1,6 +1,6 @@
 // 班次與申請的規則：哪些班算要上班、時段有沒有重疊、請假／代班／改時間怎麼審核。
 // 這裡的函式只修改傳進來的 data，存檔由呼叫端負責（見 server.js 的 mutateData）。
-const { v4: uuidv4 } = require('uuid');
+const { randomUUID: uuidv4 } = require('crypto');
 const { formatDateLabel } = require('./shiftParser');
 
 const MAX_SHIFT_MS = 24 * 3600 * 1000;
