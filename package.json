@@ -1,0 +1,134 @@
+{
+  "name": "to-me-coffee-scheduler",
+  "version": "1.0.0",
+  "author": "To me coffee <support@tomecoffee.local>",
+  "homepage": "https://tomecoffee.local",
+  "description": "To me coffee 餐飲排班系統桌面版（本地 SQLite + 內建 Cloudflare Tunnel + LINE AI 小幫手）",
+  "main": "electron/main.js",
+  "private": true,
+  "scripts": {
+    "start": "node electron/launch.js",
+    "dev": "node electron/launch.js --dev",
+    "verify:native": "node -e \"console.log('better-sqlite3 prebuilds:', require('./backend/node_modules/better-sqlite3/lib/binding').getPrebuildPath())\"",
+    "pack": "electron-builder --dir",
+    "dist:win": "electron-builder --win",
+    "dist:win-nsis": "electron-builder --win nsis",
+    "dist:linux": "electron-builder --linux"
+  },
+  "devDependencies": {
+    "electron": "^45.3.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.tomecoffee.scheduler",
+    "productName": "To me coffee 排班系統",
+    "copyright": "Copyright © 2026 To me coffee",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "afterPack": "scripts/afterPack.js",
+    "npmRebuild": false,
+    "asar": true,
+    "asarUnpack": [
+      "**/*.node",
+      "backend/node_modules/better-sqlite3/**",
+      "backend/node_modules/@napi-rs/**"
+    ],
+    "files": [
+      "electron/**/*",
+      "index.html",
+      "app.js",
+      "styles.css",
+      "backend/*.js",
+      "backend/package.json",
+      "backend/node_modules/**/*",
+      "!backend/node_modules/.cache/**",
+      "!backend/data*.json",
+      "!backend/tome.db*",
+      "!backend/chat_history/**",
+      "!bin/**",
+      "!qwen-local/**",
+      "!scripts/**",
+      "!dist/**",
+      "!release/**",
+      "!build/**",
+      "!*.bat",
+      "!*.txt",
+      "!*.log"
+    ],
+    "extraResources": [
+      {
+        "from": "build",
+        "to": "build",
+        "filter": [
+          "icon.*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "build/icon.ico",
+      "extraResources": [
+        {
+          "from": "bin",
+          "to": "bin",
+          "filter": [
+            "cloudflared.exe"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "To me coffee 排班系統",
+      "runAfterFinish": true,
+      "artifactName": "ToMeCoffee-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "ToMeCoffee-Portable-${version}.${ext}"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "executableName": "to-me-coffee",
+      "maintainer": "To me coffee <support@tomecoffee.local>",
+      "icon": "build/icon.png",
+      "category": "Office;Utility;",
+      "synopsis": "To me coffee 餐飲排班系統",
+      "description": "To me coffee 餐飲排班系統桌面版，支援本地 SQLite 離線排班與內建 Cloudflare Tunnel 外網連線。",
+      "artifactName": "ToMeCoffee-${version}-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "bin",
+          "to": "bin",
+          "filter": [
+            "cloudflared"
+          ]
+        }
+      ]
+    },
+    "deb": {
+      "depends": [
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "libgbm1",
+        "libasound2t64 | libasound2"
+      ]
+    }
+  }
+}

@@ -1,0 +1,45 @@
+# Dependencies
+node_modules/
+backend/node_modules/
+
+# Build & Installer artifacts
+dist/
+release/
+*.exe
+*.msi
+*.deb
+*.AppImage
+*.7z
+*.blockmap
+
+# Third-party tunnel binaries (download from Cloudflare releases into bin/ before packaging)
+bin/cloudflared
+bin/cloudflared.exe
+
+# Local database, backups, chat history & runtime data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backend/data.json
+backend/data*.json
+backend/chat_history/
+qwen-local/
+
+# Local manual backups & test artifacts
+備份_*/
+Claude outputs/
+
+# Secrets & environment
+.env
+.env.*
+*.pem
+*.key
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
