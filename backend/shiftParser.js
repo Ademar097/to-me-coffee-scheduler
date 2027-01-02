@@ -67,7 +67,7 @@ function exampleDate(now) {
 const SIMPLIFIED_MAP = {
   '周': '週', '礼': '禮', '号': '號', '点': '點', '两': '兩', '请': '請', '确': '確', '换': '換', '没': '沒',
   '办': '辦', '无': '無', '删': '刪', '时': '時', '后': '後', '个': '個', '这': '這', '会': '會', '来': '來',
-  '报': '報', '调': '調', '间': '間', '帮': '幫', '辞': '辭', '补': '補', '划': '劃', '画': '畫', '开': '開'
+  '头': '頭', '双': '雙', '报': '報', '调': '調', '间': '間', '帮': '幫', '辞': '辭', '补': '補', '划': '劃', '画': '畫', '开': '開'
 };
 
 const CN_DIGITS = { '〇': 0, '零': 0, '一': 1, '二': 2, '兩': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
@@ -111,18 +111,22 @@ const JOIN = `\\s*(?:開始|起|上班|上)?\\s*${RANGE_MARK}\\s*`;
 const HOUR = '\\d{1,2}(?:\\s*:\\s*\\d{2}|\\.(?:5|00|0|15|30|45)(?!\\d))?';
 const BEFORE_JOIN = `(?=${JOIN}(?:${PERIOD})?\\s*\\d)`;
 
+const ANY_HOUR = `(?:${HOUR}|\\d{3,4})[.。]?`;
+
 // 手機上常把「點」打成小數點（9.到14.），或只寫兩個時間（9點 14點、9點上班14點下班），先整理成一般的寫法
 const TIME_FIXES = [
+  // 10-14/17-21、10-14/晚上5到9：斜線只是隔開兩段時間
+  [`(?<![\\d/月.:])(${ANY_HOUR}${JOIN}(?:${PERIOD})?\\s*${ANY_HOUR})\\s*/\\s*(?=(?:${PERIOD})?\\s*${ANY_HOUR}${JOIN}(?:${PERIOD})?\\s*\\d)`, '$1 '],
   [`(?<![\\d/.:])(\\d{1,2})\\s*半${BEFORE_JOIN}`, '$1:30'],
   [`(${RANGE_MARK}\\s*(?:${PERIOD})?\\s*\\d{1,2})\\s*半(?![天小個])`, '$1:30'],
   [`(?<![\\d/.:])(${HOUR})\\s*[.。:]${BEFORE_JOIN}`, '$1'],
   [`(${RANGE_MARK}\\s*(?:${PERIOD})?\\s*${HOUR})\\s*[.。:](?!\\d(?!\\d?\\s*[/月]\\s*\\d))`, '$1 '],
   [`(?<!${RANGE_MARK}\\s*(?:${PERIOD})?\\s*)(?<![\\d:.])(\\d{1,2}:\\d{2})(?:\\s*(?:開始上班|開始|起|上班|上|來)\\s*[,、]?\\s*|\\s+)((?:${PERIOD})?\\s*\\d{1,2}:\\d{2})(?!\\s*(?:${RANGE_MARK}|開始|起|以後|之後|\\d{1,2}:))`, '$1-$2'],
-  ['(?<!\\d)([01]\\d|2[0-4])(00|15|30|45)\\s+([01]\\d|2[0-4])(00|15|30|45)(?!\\d)', '$1:$2-$3:$4']
+  [`(?<!\\d|${RANGE_MARK}\\s*)([01]\\d|2[0-4])(00|15|30|45)\\s+([01]\\d|2[0-4])(00|15|30|45)(?!\\d|\\s*${RANGE_MARK})`, '$1:$2-$3:$4'],
 ].map(([re, to]) => [new RegExp(re, 'gi'), to]);
 
 // 「1/2：9-14」「1/2、3：10-18」「亮亮：休」的冒號只是分隔；「1/5，9:00-14:00」的冒號才是幾點幾分
-const TIME_AFTER_COLON = '(?:\\D|\\d(?!\\d)|\\d{1,2}\\s*[:.。點半]|\\d{4}|(?:0[5-9]|1\\d|2[0-4])\\s*[-~到至]\\s*\\d{1,2}(?!\\s*[:\\d點]))';
+const TIME_AFTER_COLON = '(?:\\D|\\d(?!\\d)|\\d{1,2}\\s*[:.。點半]|\\d{4}|(?:0[5-9]|1\\d|2[0-4])\\s*[-~到至]\\s*\\d{1,2}(?!\\d|\\s*[:點]))';
 const DATE_LIST = '(?:[/月]\\s*\\d{1,2}|(?<![\\d:])\\d{1,2}[.-]\\d{1,2}|(?<!\\d)(?:0[1-9]|1[0-2])[0-3]\\d)(?:\\s*[、,和跟及~至到-]\\s*(?:\\d{1,2}\\s*[/月]\\s*)?\\d{1,2})*';
 const LABEL_COLON_RE = new RegExp(`(?<=[^\\d\\s])[ \\t]*:[ \\t]*|(?<=${DATE_LIST})[ \\t]*:[ \\t]*(?=${TIME_AFTER_COLON})`, 'g');
 
@@ -181,6 +185,10 @@ const OPEN_TIME_RE = new RegExp(
 );
 const PERIOD_ONLY_RE = /早上|上午|中午|下午|傍晚|晚上|早班|午班|中班|晚班|半天/y;
 const ALL_DAY_RE = /一整天|整天|全天|全日|整日/y;
+// 兩頭班：一天上兩段，中間空班（「兩頭跑」是另一個意思）
+const SPLIT_RE = /(?:分成?|[上跑排做])?(?:[兩二2雙]頭班|兩頭(?!跑|燒|忙)|[兩二2]段式?班|兩段(?:式|時間|時段)?|兩個時段|分段班)/y;
+// 兩段中間的空檔。「休息」也可能是請假，要寫成「中間休息」或夾在兩段時間中間，才當成空檔
+const BREAK_RE = /(中間|中午|下午)?(?:會|有)?(?:空班|空檔|(休息))(?:時間)?/y;
 
 function decimalToMinutes(dec) {
   if (dec === undefined) return 0;
@@ -242,7 +250,7 @@ const STATUS_PATTERNS = [
 
 // 緊接在「可以」「上班」前面的否定（不太、沒有要、很難、不要幫我…）：意思要反過來。「沒課可以上班」的「沒」不是在否定上班
 const NEGATED_RE = /(?:不|沒|沒有|無|很難|難以|別|勿)(?:太|大|怎麼|是|有|要|想|會|能夠?|可以?|幫|替|給|我|再|辦法|用|必|得|那麼|很)*$|(?:不|沒)\s+$/;
-const FILLER_RE = /我的意思是|不好意思|小幫手|這幾天|這些天|謝謝|感謝|麻煩|哈囉|早安|午安|晚安|抱歉|幫我|幫忙|一下|時間|時段|日期|店長|全部|那天|當天|這天|應該|可能|開始|以後|之後|另外|還有|以及|然後|一起|下班|結束|離開|左右|之間|(?:最多|最早|最晚|最快|只能|只有|才能|才可以)到?|配合|支援|到(?:打烊|關店)|改成|改為|改到|會(?!議)|\ud83c[\udffb-\udfff]|[\u200d\ufe0f♀♂]|[我的都也跟和與及是有在喔哦噢啦了耶欸唷呦呀啊吧請您你妳好嗨那班先再還要想幫替給把等從就來去走只才改:;,.!~&+\-、。，！；：（）()「」『』【】\[\]"'\s]/g;
+const FILLER_RE = /我的意思是|中間|不好意思|小幫手|這幾天|這些天|謝謝|感謝|麻煩|哈囉|早安|午安|晚安|抱歉|幫我|幫忙|一下|時間|時段|日期|店長|全部|那天|當天|這天|應該|可能|開始|以後|之後|另外|還有|以及|然後|一起|下班|結束|離開|左右|之間|(?:最多|最早|最晚|最快|只能|只有|才能|才可以)到?|配合|支援|到(?:打烊|關店)|改成|改為|改到|會(?!議)|\ud83c[\udffb-\udfff]|[\u200d\ufe0f♀♂]|[我的都也跟和與及是有在喔哦噢啦了耶欸唷呦呀啊吧請您你妳好嗨那班先再還要想幫替給把等從就來去走只才改:;,.!~&+\-、。，！；：（）()「」『』【】\[\]"'\s]/g;
 
 const STATUS_RANK = { leave: 4, shift: 3, confirmed: 2, available: 1 };
 
@@ -297,15 +305,14 @@ class DateReader {
     return { serial: null, problem: 'invalid', raw };
   }
 
-  // 沒寫年份：未來的日期用今年，已過很久的往後推一年，剛過去的視為寫錯
+  // 沒寫年份：剛過去的視為寫錯（1 月初說「12/31」是去年剛過的那天），其他用接下來最近的那一天
   monthDay(m, d, raw) {
-    const thisYear = ymdToSerial(this.todayParts.y, m, d);
-    const nextYear = ymdToSerial(this.todayParts.y + 1, m, d);
-    if (thisYear !== null && thisYear >= this.today) return this.ok(thisYear);
-    if (thisYear !== null && this.today - thisYear <= RECENT_PAST_DAYS) {
-      return this.ok(thisYear, { problem: 'past', raw });
-    }
-    return nextYear === null ? this.invalid(raw) : this.ok(nextYear);
+    const inYears = (...years) => years.map(y => ymdToSerial(y, m, d)).filter(serial => serial !== null);
+    const { y } = this.todayParts;
+    const justPassed = inYears(y, y - 1).find(serial => serial < this.today && this.today - serial <= RECENT_PAST_DAYS);
+    if (justPassed !== undefined) return this.ok(justPassed, { problem: 'past', raw });
+    const next = inYears(y, y + 1).find(serial => serial >= this.today);
+    return next === undefined ? this.invalid(raw) : this.ok(next);
   }
 
   dayOfMonth(d, raw, monthOffset = null) {
@@ -589,7 +596,76 @@ function sameDay(a, b) {
 // ---------------------------------------------------------------------------
 function newSegment(inheritedPeople) {
   const people = inheritedPeople || [];
-  return { people, peopleInherited: people.length > 0, dates: [], times: [], status: null, isDelete: false, leftover: '', closed: false };
+  return { people, peopleInherited: people.length > 0, dates: [], times: [], status: null, isDelete: false, split: false, leftover: '', closed: false };
+}
+
+// 說了兩頭班，但那個人那天還沒湊滿兩段
+const lacksHalf = (seg, segments) => seg.split && seg.status !== 'leave' && segments
+  .filter(s => s.status !== 'leave' && s.dates.some(d => seg.dates.some(x => x.serial === d.serial)))
+  .filter(s => s.people.length === 0 || seg.people.length === 0 || s.people.some(p => seg.people.some(x => x.id === p.id)))
+  .flatMap(s => s.times).length < 2;
+
+function addStatus(seg, status, isDelete) {
+  if (seg.status && (seg.status === 'leave') !== (status === 'leave')) seg.mixed = true;
+  if (!seg.status) seg.statusFirst = seg.times.length === 0;
+  if (!seg.status || STATUS_RANK[status] > STATUS_RANK[seg.status]) Object.assign(seg, { status, isDelete });
+  else if (status === 'leave' && !isDelete) seg.isDelete = false;
+}
+
+// 一天排好幾個人（10-14 亮亮，17-21 怡辰／正式班 亮亮跟怡辰 10-14，小安 17-21）：每段時間算在寫在一起的那幾個人身上。
+// run 是同一天的幾段，trail 是依序讀到的時間 T、人名 P、狀態 S、空班 G；不是整齊的「時間＋名字」或「名字＋時間」就照原樣
+function regroupByPeople(run, trail) {
+  const tokens = trail.filter(t => run.includes(t.seg));
+  const order = tokens.map(t => t.kind).join('');
+  const timesFirst = /^S*(?:T+S*P+S*)+$/.test(order), namesFirst = /^S*(?:P+S*T+S*)+$/.test(order);
+  if ((!timesFirst && !namesFirst) || tokens.filter(t => t.kind === 'P').length < 2 || run.some(s => s.doubtful || s.mixed)) return run;
+  const [head, rest] = timesFirst ? ['T', 'people'] : ['P', 'times'];
+  const groups = [];
+  for (const { kind, value } of tokens) {
+    if (groups.length === 0 || (kind === head && groups[groups.length - 1][rest].length > 0)) {
+      groups.push({ ...newSegment(null), dates: [...run[0].dates], closed: true });
+    }
+    const group = groups[groups.length - 1];
+    if (kind === 'T') group.times.push(value);
+    else if (kind === 'P') group.people = [...group.people.filter(u => u.id !== value.id), value];
+    else if (value === 'split') group.split = true;
+    else addStatus(group, value.status, value.isDelete);
+  }
+  groups[0].leftover = run.map(s => s.leftover).join('');
+  return groups;
+}
+
+// 同一段時間說了兩次只算一次
+const uniqueTimes = times => times.filter((t, i) => times.findIndex(x => x.start === t.start && x.end === t.end) === i);
+
+const isInside = (gap, whole) => Boolean(gap && whole) && whole.start < gap.start && gap.end < whole.end;
+
+// 讀「空班」「中間休息」這種空檔；不是在講空檔就回傳 null
+function readBreak(text, pos, seg) {
+  BREAK_RE.lastIndex = pos;
+  const m = BREAK_RE.exec(text);
+  if (!m) return null;
+  const rest = text.slice(pos + m[0].length);
+  TIME_RANGE_RE.lastIndex = /^[\s,、]*/.exec(rest)[0].length;
+  const timeFollows = TIME_RANGE_RE.test(rest);
+  const count = seg.times.length;
+  const between = (count > 0 && timeFollows) || isInside(seg.times[count - 1], seg.times[count - 2]);
+  const isBreak = m[2] ? between || (m[1] === '中間' && (count > 0 || seg.split)) || (m[1] && count > 1) : count > 0 || timeFollows;
+  if (!isBreak) return null;
+  // 「10-14 休息，17-21 可以上班」：前面那段是要上班，還是要休息？
+  const doubtful = Boolean(m[2]) && m[1] !== '中間' && between && !seg.split && /[可能行]|上班|確定|ok/i.test(rest);
+  return { length: m[0].length, at: count, timeFollows, doubtful };
+}
+
+// 「10-21 空班 14-17」：從整段時間扣掉空檔，變成 10-14 和 17-21。「10-14 空班 17-21」本來就是兩段，不用動
+function cutOutBreak(times, { at, timeFollows }) {
+  const next = timeFollows ? times[at] : null;
+  const [whole, gap] = isInside(times[at - 1], times[at - 2]) ? [at - 2, at - 1] : [at - 1, at];
+  if (isInside(times[gap], times[whole]) && (gap < at || next)) {
+    const [from, to] = [times[whole], times[gap]];
+    return [...times.slice(0, whole), { start: from.start, end: to.start }, { start: to.end, end: from.end }, ...times.slice(gap + 1)];
+  }
+  return at === 0 && next ? times.slice(1) : times; // 「空班 14-17」：這段不是要上班
 }
 
 function analyze(text, { now = Date.now(), staff = [] } = {}) {
@@ -600,14 +676,16 @@ function analyze(text, { now = Date.now(), staff = [] } = {}) {
 
   const flags = {
     clean, hasDate: false, hasTime: false, hasStrong: false, hasWeak: false, unsure: false, allDay: false,
-    openTime: false, periodHint: null, wholeWeek: null, append: /也(?:可以|可|行|能|是|要)|另外|再加|加開/.test(clean)
+    openTime: false, periodHint: null, wholeWeek: null, split: false, append: /也(?:可以|可|行|能|是|要)|另外|再加|加開/.test(clean)
   };
   let lastDateEnd = -1;
   let runStart = 0; // 從這裡到目前位置，都是還沒看懂的字
   let lastPeriod = null; // 最近讀到的「下午」「晚上」，後面緊接著時間時要套用
   const periodBefore = at => (lastPeriod && /^[\s,的話是我可以都]*$/.test(clean.slice(lastPeriod.end, at)) ? lastPeriod.word : undefined);
-  const segments = [];
+  let segments = [];
   let seg = newSegment(null);
+  const trail = [];
+  const note = (kind, value) => trail.push({ kind, value, seg });
   let leftover = '';
   let pos = 0;
 
@@ -615,26 +693,53 @@ function analyze(text, { now = Date.now(), staff = [] } = {}) {
   let personFirst = null;
   const closeIfNeeded = () => {
     if (seg.dates.length > 0) {
+      const sameDates = seg.dates;
       segments.push(seg);
-      seg = newSegment(personFirst ? seg.people : null);
+      seg = { ...newSegment(personFirst ? seg.people : null), sameDates };
     }
+  };
+  // 「亮亮 1/5 10-14，怡辰 17-21」：怡辰沒有再說日期，就是同一天
+  const adoptDates = () => {
+    if (seg.dates.length === 0 && seg.sameDates && !seg.peopleInherited && (seg.times.length > 0 || seg.status)) seg.dates = [...seg.sameDates];
   };
 
   while (pos < clean.length) {
     const person = readPerson(lower, pos, people);
     if (person) {
       if (personFirst === null) personFirst = true;
-      if (personFirst) closeIfNeeded();
-      else if (seg.dates.length > 0 && seg.people.length > 0 && (seg.times.length > 0 || seg.status)) {
-        const { dates } = seg;
+      const { dates, datesAtName } = seg;
+      if (personFirst) {
+        adoptDates();
+        closeIfNeeded();
+      } else if (dates.length > 0 && seg.people.length > 0 && (seg.times.length > 0 || seg.status)) {
         segments.push(seg);
-        seg = newSegment(null);
-        seg.dates = [...dates];
+        seg = { ...newSegment(null), dates: [...dates], sameDay: true, closed: true };
+      } else if (datesAtName > 0 && dates.length > datesAtName) {
+        // 「1/5 亮亮、1/6 怡辰 10-18」：日期各是各的，時間一起用
+        segments.push({ ...seg, dates: dates.slice(0, datesAtName), sharesTime: true });
+        seg = { ...newSegment(null), dates: dates.slice(datesAtName) };
       }
       // 「亮亮和怡辰 1/5」兩個人一起；沿用上一段的人名則以新寫的為準
       if (seg.peopleInherited) { seg.people = []; seg.peopleInherited = false; }
       if (!seg.people.some(u => u.id === person.user.id)) seg.people = [...seg.people, person.user];
+      seg.datesAtName = seg.dates.length;
+      note('P', person.user);
       pos += person.key.length;
+      continue;
+    }
+
+    SPLIT_RE.lastIndex = pos;
+    const split = SPLIT_RE.exec(clean);
+    const gap = split ? null : readBreak(clean, pos, seg);
+    if (split || gap) {
+      if (split && NEGATED_RE.test(clean.slice(runStart, pos))) seg.doubtful = true; // 「不要兩頭班」
+      if (gap) seg.gap = gap;
+      if (gap && gap.doubtful) seg.doubtful = true;
+      seg.split = flags.split = true;
+      note(gap ? 'G' : 'S', 'split');
+      seg.closed = seg.dates.length > 0;
+      pos += split ? split[0].length : gap.length;
+      runStart = pos;
       continue;
     }
 
@@ -655,12 +760,13 @@ function analyze(text, { now = Date.now(), staff = [] } = {}) {
       if (range) {
         // 「10-14 不行，15-19 可以」：同一天的下一段時間
         if (seg.dates.length > 0 && seg.times.length > 0 && seg.status) {
-          const dates = seg.dates;
+          const { dates, doubtful } = seg;
           segments.push(seg);
           seg = newSegment(segments[segments.length - 1].people);
-          seg.dates = [...dates];
+          Object.assign(seg, { dates: [...dates], doubtful, continues: true, sameDay: true });
         }
         seg.times.push(range);
+        note('T', range);
         seg.closed = seg.dates.length > 0;
       } else {
         flags.openTime = true;
@@ -676,6 +782,7 @@ function analyze(text, { now = Date.now(), staff = [] } = {}) {
       if (range) {
         flags.hasTime = true;
         seg.times.push(range);
+        note('T', range);
         seg.closed = seg.dates.length > 0;
         pos += cm[0].length;
         continue;
@@ -798,9 +905,8 @@ function analyze(text, { now = Date.now(), staff = [] } = {}) {
         if (pat.strong) flags.hasStrong = true; else flags.hasWeak = true;
         if (status === 'leave' && !isDelete) flags.hasLeave = true;
         seg.closed = seg.dates.length > 0;
-        if (seg.status && (seg.status === 'leave') !== (status === 'leave')) seg.mixed = true;
-        if (!seg.status || STATUS_RANK[status] > STATUS_RANK[seg.status]) Object.assign(seg, { status, isDelete });
-        else if (status === 'leave' && !isDelete) seg.isDelete = false;
+        addStatus(seg, status, isDelete);
+        note('S', { status, isDelete });
       }
       pos += len;
       runStart = pos;
@@ -813,21 +919,51 @@ function analyze(text, { now = Date.now(), staff = [] } = {}) {
     seg.leftover += clean[pos];
     pos += 1;
   }
+  adoptDates();
   segments.push(seg);
+  let runs = [];
+  for (const s of segments) (s.sameDay ? runs[runs.length - 1] : runs[runs.push([]) - 1]).push(s);
+  runs = runs.map(run => (run[0].dates.length > 0 ? regroupByPeople(run, trail) : run));
+  for (let i = 0; i < runs.length - 1; i += 1) {
+    const [last, next] = [runs[i][runs[i].length - 1], runs[i + 1][0]];
+    if (last.sharesTime) Object.assign(last, { times: [...next.times], split: next.split });
+    // 「1/5 亮亮 10-14 怡辰 1/6 17-21」：名字後面接著新的日期，就是那一天的
+    if (last.sameDay && last.times.length === 0 && !last.status && next.people.length === 0) next.people = runs[i].pop().people;
+  }
+  segments = runs.flat();
+  // 「可以上兩頭班 10-14 17-21」：同一天的第二段沒有另外說可不可以，就跟前一段一起看；說了兩頭班的話，兩段是同一件事
+  for (let i = segments.length - 1; i > 0; i -= 1) {
+    const [before, after] = [segments[i - 1], segments[i]];
+    const isSplit = before.split || after.split;
+    if (!after.continues || [before.status, after.status].includes('leave')) continue;
+    if (after.status && after.status !== before.status && !(isSplit && before.statusFirst)) continue; // 「10-14 確定，17-21 可以」各說各的
+    Object.assign(before, {
+      times: uniqueTimes([...before.times, ...after.times]), leftover: before.leftover + after.leftover, split: isSplit,
+      status: STATUS_RANK[after.status] > STATUS_RANK[before.status] ? after.status : before.status,
+      people: before.people.length > 0 ? before.people : after.people, // 名字寫在最後面：「1/5 可以 10-14 17-21 幫怡辰」
+      doubtful: before.doubtful || after.doubtful,
+      gap: before.gap || (after.gap && { ...after.gap, at: after.gap.at + before.times.length })
+    });
+    segments.splice(i, 1);
+  }
   // 剩下的數字很可能是沒看懂的時間，另外記下來
   const tidy = str => (STRAY_NUMBER_RE.test(str) ? str.replace(/[\d/]/g, '') : str).replace(FILLER_RE, '');
   for (const s of segments) {
     s.strayNumber = STRAY_NUMBER_RE.test(s.leftover);
     s.leftover = tidy(s.leftover);
     s.hasOwnStatus = Boolean(s.status);
+    if (s.gap) s.times = cutOutBreak(s.times, s.gap);
+    // 「兩頭班不行」是整天不行，還是只是不排兩頭班？要問清楚，明講請假的才算請假
+    if (s.split && s.status === 'leave' && !/請假|休假|排休|取消|刪/.test(clean)) s.doubtful = true;
   }
+  if (!flags.hasDate && /還有|然後|加上|^\s*加/.test(clean)) flags.append = true; // 接著上一句說「還有 17-21」
   flags.strayNumber = STRAY_NUMBER_RE.test(leftover);
   flags.jammed = /\d\s*[/:~到至-]\s*\d/.test(leftover);
   flags.leftover = tidy(leftover);
 
   // 句尾才寫的狀態往前套用（1/5 10-18、1/6 11-19 可以上班）；句首的狀態往後套用（請假 1/5、1/6）
   const withDates = segments.filter(s => s.dates.length > 0);
-  const detached = segments.find(s => s.dates.length === 0 && (s.status || s.times.length > 0 || s.people.length > 0));
+  const detached = segments.find(s => s.dates.length === 0 && (s.status || s.times.length > 0 || s.people.length > 0 || s.split));
   for (let i = withDates.length - 1; i >= 0; i -= 1) {
     // 有寫時間、沒寫狀態的那幾天是要來上班，不能被後面的「1/7 休」影響
     const next = withDates[i + 1];
@@ -862,9 +998,9 @@ const SMALL_TALK_RE = /聊天|你是誰|你叫什麼|你好嗎|好累|累死|好
 const ROSTER_QUERY_RE = new RegExp([
   '(?:查|看|給我|傳|想知道).{0,12}班表', '^.{0,12}班表(?:呢|是什麼|給我|(?:出來|好|排好|更新|公布)了嗎?)?$', '^我?(?:今|明|後)天我?幾點$', '(?:我|週|禮拜|星期|[天日號\\d])的班$',
   '(?:有|沒有|什麼|哪些|幾個)排?班[嗎呢]?$', '有排?班(?![車長機]).{0,6}嗎$', '(?:要|有|會|用|必|需要|可以|能)(?:來|去)?上班嗎',
-  '幾點(?:要|去|來)?(?:上班|到班|的班|下班)', '什麼時[候後].{0,4}上班', '哪[幾一]?天.{0,3}(?:上班|有班|的班)', '上(?:班)?(?:哪)?幾天'
+  '(?:是|有|要|會)(?:上|排)?兩頭班嗎$', '幾點(?:要|去|來)?(?:上班|到班|的班|下班)', '什麼時[候後].{0,4}上班', '哪[幾一]?天.{0,3}(?:上班|有班|的班)', '上(?:班)?(?:哪)?幾天'
 ].join('|'));
-const EVERYONE_QUERY_RE = /誰.{0,8}(?:上班|有班|的班|休假?|請假)|(?:還?有誰|誰在|有哪些人)(?:店裡|班)?$/;
+const EVERYONE_QUERY_RE = /誰.{0,8}(?:上班|有班|的班|兩頭班|休假?|請假)|(?:還?有誰|誰在|有哪些人)(?:店裡|班)?$/;
 
 // 看出是要查誰、查哪幾天的班表；不是在查班表就回傳 null
 function readRosterQuery({ segments, detached, flags, reader }) {
@@ -887,6 +1023,11 @@ function looksLikeSchedule(raw, flags) {
   if (/https?:\/\/\S+/i.test(raw)) return false;
   if (OTHER_TOPIC_RE.test(text) && !CLEAR_REPORT_RE.test(text)) return false;
   if (ASKING_RE.test(text) || /誰/.test(text)) return false;
+  if (flags.split) {
+    // 「1/5 兩頭班」「我要上兩頭班」都要接著問時間；「昨天兩頭班好累」只是在聊天
+    if (SMALL_TALK_RE.test(text) && !flags.hasTime) return false;
+    return flags.hasDate || flags.hasTime ? flags.leftover.length <= 6 : flags.leftover.length <= 1 && text.trim().length <= 14;
+  }
   const asking = QUESTION_END_RE.test(text.trim()) && !REQUEST_RE.test(text) && !flags.unsure;
   if (asking && !(flags.hasDate && (flags.hasTime || ASK_LEAVE_RE.test(text)))) return false;
   if (SMALL_TALK_RE.test(text) && !(flags.hasDate && (flags.hasStrong || flags.hasTime))) return false;
@@ -974,6 +1115,9 @@ function finalize(segments, detached, flags, opts) {
     if (flags.wholeWeek) {
       return ask('date', `請告訴我${flags.wholeWeek.raw}是哪幾天，例如「${flags.wholeWeek.raw}一三五 10:30-18:30 可以上班」。`, { carry });
     }
+    if (flags.split && !(detached && detached.times.length > 1)) {
+      return ask('date', `請告訴我是哪一天、哪兩段時間，例如「${example} 10:30-14:30 17:00-21:00」。`, { carry, statusHint });
+    }
     if (flags.jammed) return ask('date', `日期或時間我沒看懂，日期和時間中間請空一格，例如「${example} 9:00-14:00 可以上班」。`, { statusHint });
     // 句子裡有規則看不懂的說法（例如「跨年那天」）才值得請 AI 猜，單純漏寫日期就直接回問
     return ask('date', `請告訴我是哪一天，例如「${example} 10:30-18:30 可以上班」或「下週三請假」。`, {
@@ -1006,8 +1150,18 @@ function finalize(segments, detached, flags, opts) {
     }
   }
 
-  // 有一段看不出是可以還是不行（例如「1/7 要回診」），不能直接套用前後段的狀態
   const labelOf = seg => [...new Set(seg.dates.map(d => formatDateLabel(serialToDateStr(d.serial))))].join('、');
+  // 說了兩頭班卻沒寫滿兩段：不能套用預設時間，也不能只登記一段
+  const half = segments.find(s => !s.doubtful && lacksHalf(s, segments));
+  if (half) {
+    const [known] = half.times.filter(t => Number(t.end.slice(0, 2)) - Number(t.start.slice(0, 2)) <= 6); // 「10-21 兩頭班」是頭尾時間
+    const other = known && known.start >= '14:00' ? '10:30-14:30' : '17:00-21:00';
+    return ask('split', known
+      ? `${labelOf(half)} 兩頭班除了 ${known.start}-${known.end}，另一段是幾點到幾點？例如「${other}」。`
+      : `${labelOf(half)} 兩頭班是哪兩段時間？請一起寫，例如「10:30-14:30 17:00-21:00」。`, { carry, statusHint });
+  }
+
+  // 有一段看不出是可以還是不行（例如「1/7 要回診」），不能直接套用前後段的狀態
   const unread = segments.find(s => s.strayNumber && s.times.length === 0 && s.status !== 'leave' && (s.hasOwnStatus || !s.leftover));
   if (unread) {
     // 句子裡還有看不懂的數字，多半就是時間；不能當成沒寫時間、直接套用預設
@@ -1048,7 +1202,11 @@ function finalize(segments, detached, flags, opts) {
     for (const [d, person] of seg.dates.flatMap(d => people.map(p => [d, p]))) {
       const date = serialToDateStr(d.serial);
       const key = `${person ? person.id : ''}|${date}`;
-      const prev = byKey.get(key);
+      // 「10-14 確定，17-21 可以」：時間不重疊、狀態不同，分成兩筆
+      const first = byKey.get(key);
+      const apart = first && first.hasExplicitTime && times.every(t => first.times.every(x => t.end <= x.start || t.start >= x.end));
+      const slot = apart && times.length > 0 && !['leave', status].includes(first.status) && status !== 'leave' ? `${key}|${status}` : key;
+      const prev = byKey.get(slot);
       const entry = {
         employeeId: person ? person.id : null,
         employeeName: person ? person.name : '',
@@ -1062,15 +1220,15 @@ function finalize(segments, detached, flags, opts) {
         isPast: d.serial < today,
         isFar: d.serial - today > FAR_FUTURE_DAYS
       };
-      if (!prev || (prev.status === 'leave' && status !== 'leave')) byKey.set(key, entry);
+      if (!prev || (prev.status === 'leave' && status !== 'leave')) byKey.set(slot, slot === key ? entry : { ...entry, append: true });
       else if (status !== 'leave' && times.length > 0) {
-        prev.times = [...prev.times, ...entry.times].filter((t, i, arr) => arr.findIndex(x => x.start === t.start && x.end === t.end) === i);
+        prev.times = uniqueTimes([...prev.times, ...entry.times]);
         if (!prev.hasExplicitTime) { prev.times = entry.times; prev.hasExplicitTime = true; }
       }
     }
   }
   if (needTime.length > 0) {
-    const label = needTime.map(labelOf).join('、');
+    const label = labelOf({ dates: needTime.flatMap(s => s.dates) });
     const { m, d } = serialToParts(needTime[0].dates[0].serial);
     return ask('time', `請補上 ${label} 的開始和結束時間，例如「${m}/${d} 14:00-18:30 可以上班」。`, {
       carry: { ...carry, timeUnclear: true }, statusHint, canGuess: true
@@ -1080,10 +1238,9 @@ function finalize(segments, detached, flags, opts) {
   const entries = [...byKey.values()].sort((a, b) => a.date.localeCompare(b.date));
   for (const e of entries) {
     e.times.sort((a, b) => a.start.localeCompare(b.start));
-    for (let i = 1; i < e.times.length; i += 1) {
-      if (e.times[i].start < e.times[i - 1].end) {
-        return ask('time', `${formatDateLabel(e.date)} 的兩段時間重疊了，請再確認一次。`, { carry });
-      }
+    const day = entries.filter(x => x.date === e.date && x.employeeId === e.employeeId).flatMap(x => x.times).sort((a, b) => a.start.localeCompare(b.start));
+    if (day.some((t, i) => i > 0 && t.start < day[i - 1].end)) {
+      return ask('time', `${formatDateLabel(e.date)} 的兩段時間重疊了，請再確認一次。`, { carry });
     }
   }
   if (entries.length === 0) return ask('date', `請告訴我是哪一天，例如「${example} 10:30-18:30 可以上班」。`, { carry });
@@ -1118,7 +1275,7 @@ function resolve(segments, detached, flags, opts) {
  *   forceStatus 使用者在畫面上指定的類型（available / confirmed / shift）
  *
  * 看懂時 kind 是 schedule，entries 是要登記的內容；其他欄位：
- *   replaces  這句是在修正上一句，不是另外報一天；fromContext 有沿用上一句的內容
+ *   replaces  這句是在修正上一句，不是另外報一天；fromContext 有沿用上一句的內容；correcting 有明講「改成」「不對」
  *   options   半夜說的「明天」有兩種可能，各自的 entries
  */
 function parseShiftMessage(text, opts = {}) {
@@ -1129,6 +1286,7 @@ function parseShiftMessage(text, opts = {}) {
 
   const parsed = analyze(raw, { now, staff: opts.staff });
   const { segments, detached, flags } = parsed;
+  const correcting = CORRECTION_RE.test(flags.clean);
   const isLink = /https?:\/\/\S+/i.test(raw);
 
   const query = isLink ? null : readRosterQuery(parsed);
@@ -1140,10 +1298,10 @@ function parseShiftMessage(text, opts = {}) {
   const merged = opts.context && !isLink ? mergeWithContext(opts.context, parsed) : null;
   if (merged) {
     const result = resolve(merged.segments, merged.detached, { ...flags, ...merged.flags, hasDate: true }, { ...opts, now });
-    return { ...result, text: raw, replaces: merged.replaces, fromContext: true };
+    return { ...result, text: raw, replaces: merged.replaces, fromContext: true, correcting };
   }
   if (!looksLikeSchedule(raw, flags)) return isNearMiss(raw, parsed) ? { ...base, kind: 'incomplete', missing: 'unclear', message: nearMissText(now) } : base;
-  return { ...resolve(segments, detached, flags, { ...opts, now }), text: raw, replaces: Boolean(opts.context) && CORRECTION_RE.test(flags.clean) };
+  return { ...resolve(segments, detached, flags, { ...opts, now }), text: raw, replaces: Boolean(opts.context) && correcting, correcting };
 }
 
 function findMentionedPerson(text, staff) {
@@ -1158,6 +1316,13 @@ function findMentionedPerson(text, staff) {
 
 const CORRECTION_RE = /不對|才對|不是|搞錯|打錯|寫錯|說錯|錯了?|更正|改成|改為|改到|改|我是說|我說/;
 
+// 同一天再說一段時間：跟前面沒重疊就加上去，有重疊就換掉；一次說兩段時以新的為準
+function joinTimes(times, said) {
+  if (said.length !== 1) return said;
+  const [next] = said;
+  return [...times.filter(t => t.start >= next.end || t.end <= next.start), next].sort((a, b) => a.start.localeCompare(b.start));
+}
+
 // 接著上一句說：只說了日期、時間、狀態或人名的其中幾樣時，沒說到的沿用上一句；不是在接話就回傳 null
 function mergeWithContext(context, { segments, detached, flags }) {
   const before = context.segments || [];
@@ -1169,6 +1334,7 @@ function mergeWithContext(context, { segments, detached, flags }) {
   const extra = flags.leftover.replace(new RegExp(CORRECTION_RE, 'g'), '');
   const offTopic = [ASKING_RE, OTHER_TOPIC_RE, SMALL_TALK_RE].some(re => re.test(flags.clean.replace(CORRECTION_RE, '')));
   const lastTimes = [context.detached, ...before].filter(s => s && s.times.length > 0).pop();
+  const halves = before.filter(s => lacksHalf(s, before));
   const hasStatus = flags.hasStrong || flags.hasWeak;
   const vagueTime = Boolean(flags.openTime || flags.periodHint);
   if (offTopic) return null;
@@ -1186,11 +1352,15 @@ function mergeWithContext(context, { segments, detached, flags }) {
       segments: segments.map(s => {
         const said = s.status ? s : (detached && detached.status ? detached : null);
         const status = said ? said.status : prev.status;
-        const times = s.times.length > 0 ? s.times : ((detached && detached.times.length > 0) ? detached.times : null);
-        const inherit = !times && status !== 'leave' && !vagueTime && !s.strayNumber && lastTimes;
+        const half = halves.find(h => h.dates.some(d => s.dates.some(x => x.serial === d.serial)));
+        const newTimes = s.times.length > 0 ? s.times : ((detached && detached.times.length > 0) ? detached.times : null);
+        const times = newTimes && half ? joinTimes(half.times, newTimes) : newTimes;
+        // 「1/8 兩頭班」只有上一句也寫滿兩段時才沿用
+        const inherit = !times && status !== 'leave' && !vagueTime && !s.strayNumber && lastTimes && (!s.split || lastTimes.times.length > 1);
         return {
           ...s, status, times: times || (inherit ? lastTimes.times : []), leftover: dateOnly ? '' : s.leftover,
           inheritedTime: Boolean(inherit) && !dateOnly,
+          split: s.split || (state === 'detail' && Boolean(prev.split)),
           isDelete: said ? said.isDelete : prev.isDelete,
           people: s.people.length > 0 ? s.people : prev.people
         };
@@ -1202,28 +1372,41 @@ function mergeWithContext(context, { segments, detached, flags }) {
   const said = detached || { times: [], people: [], status: null };
   const status = hasStatus ? said.status : null;
   if (extra.length > 1 || (flags.strayNumber && said.times.length === 0)) return null;
-  if (said.times.length === 0 && !status && said.people.length === 0 && !vagueTime) return null;
+  const addsHalf = said.split && before.some(s => s.times.length === 1); // 報了一段之後才說「兩頭班」
+  if (said.times.length === 0 && !status && said.people.length === 0 && !vagueTime && !addsHalf) return null;
   if (said.times.length === 0 && QUESTION_END_RE.test(flags.clean.trim())) return null;
   if (state === 'applied' && !correcting) {
     // 已經登記完：只接「改時間」或跟原本不同的狀態，「好」「可以」只是在回應
     if (said.times.length > 0 ? flags.hasStrong : !(flags.hasStrong && status !== prev.status)) return null;
   }
+  const patchTimes = s => {
+    if (status === 'leave' || vagueTime) return [];
+    if (said.times.length === 0) return s.times;
+    // 兩頭班：還缺一段就補上去；已經有兩段時，只換掉時間重疊的那一段。跟其中一段一模一樣，就是只要那段
+    const joined = joinTimes(s.times, said.times);
+    const [next] = said.times;
+    const repeats = s.times.some(t => t.start === next.start && t.end === next.end);
+    const clash = s.times.some((t, i) => s.times.some((x, j) => j > i && t.start < x.end && t.end > x.start)); // 前面說的兩段本來就互相重疊
+    const fixesOne = s.times.length > 1 && joined.length === s.times.length && !repeats && !clash;
+    return halves.includes(s) || fixesOne ? joined : said.times;
+  };
   const patch = s => ({
     ...s, leftover: '', strayNumber: false, doubtful: false, hasOwnStatus: true,
     status: status || s.status,
     isDelete: status ? said.isDelete : s.isDelete,
     people: said.people.length > 0 ? said.people : s.people,
-    times: status === 'leave' || vagueTime ? [] : (said.times.length > 0 ? said.times : s.times)
+    times: patchTimes(s),
+    split: status !== 'leave' && (Boolean(said.split) || halves.includes(s) || (s === prev && before.length === 0 && Boolean(s.split)))
   });
   // 上一句有的天可以、有的天請假時，改時間只改要上班的那幾天
   const mixed = before.some(s => s.status === 'leave') && before.some(s => s.status !== 'leave');
-  const applies = s => !(mixed && s.status === 'leave' && status !== 'leave');
+  const applies = s => (halves.length > 0 && said.times.length > 0 ? halves.includes(s) : !(mixed && s.status === 'leave' && status !== 'leave'));
   const stillVague = Boolean(context.timeUnclear) && said.times.length === 0 && status !== 'leave';
   return {
     segments: before.map(s => (applies(s) ? patch(s) : s)),
     detached: context.detached ? patch(context.detached) : (before.length > 0 ? null : patch(prev)),
     flags: { openTime: vagueTime || stillVague },
-    replaces: true
+    replaces: !flags.append
   };
 }
 

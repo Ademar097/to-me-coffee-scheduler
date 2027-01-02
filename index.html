@@ -1005,7 +1005,7 @@
     }
   </style>
 
-  <link rel="stylesheet" href="/styles.css?v=20261231d" />
+  <link rel="stylesheet" href="/styles.css?v=20270102a" />
 </head>
 
 <body>
@@ -1306,7 +1306,7 @@
 <div id="mobileForm" class="mobile-bottom-sheet" style="display:none;" aria-hidden="true">
   <div class="sheet-drag-handle"></div>
   <div class="mf-header">
-    <h4 style="margin:0;font-size:16px;font-weight:700;display:flex;align-items:center;gap:6px;">📅 新增排班 / 可用時間</h4>
+    <h4 id="mfTitle" style="margin:0;font-size:16px;font-weight:700;display:flex;align-items:center;gap:6px;">📅 新增排班 / 可用時間</h4>
     <button class="mf-close" id="mfClose" title="關閉">✕</button>
   </div>
   <label>類型</label>
@@ -2432,9 +2432,9 @@
   };
 
   // 在某一天新增班次（主管）或登記可上班（員工），先帶入最常用的時段
-  function openCreateForm(dayKey, email = ''){
+  function openCreateForm(dayKey, email = '', { from = '10:30', to = '18:30', title = '' } = {}){
     const at = time => new Date(`${dayKey}T${time}`);
-    const opts = { type: hasUserPerm(getCurrentUser(), 'manageShifts') ? 'shift' : 'availability', email, start: at('10:30'), end: at('18:30') };
+    const opts = { type: hasUserPerm(getCurrentUser(), 'manageShifts') ? 'shift' : 'availability', email, start: at(from), end: at(to), title };
     if(isMobileMode()) openMobileForm(opts);
     else openDeskForm({ mode: 'create', ...opts });
   }
@@ -3114,11 +3114,17 @@
     return { id: record.id, col, kind, employeeId: record.employeeId, start: record.start, end: record.end, confirmed: Boolean(record.confirmed), day: toDateInput(record.start) };
   }
 
-  // 跟薪資試算同一套算法：那天有正式班次就只算班次，重疊的時間只算一次
+  // 同一個人的兩筆時間有沒有重疊
+  const overlaps = (a, b) => new Date(a.start) < new Date(b.end) && new Date(a.end) > new Date(b.start);
+
+  // 真的會來上班的時段：班次都算；「確定上班」只要沒跟他自己的班次重疊也算，兩頭班才不會少算一段。shifts 是這個人的班次（含請假的）
+  const countsAsWork = (record, shifts) => Boolean(record.confirmed) && !shifts.some(s => overlaps(s, record));
+
+  // 跟薪資試算同一套算法，重疊的時間只算一次；items 是同一個人的
   function countWeekHours(items){
-    const shiftDays = new Set(items.filter(x => x.col === 'shifts').map(x => x.day));
+    const shifts = items.filter(x => x.col === 'shifts');
     let total = 0, countedUntil = 0;
-    items.filter(x => x.kind === 'shift' || (x.kind === 'confirmed' && !shiftDays.has(x.day)))
+    items.filter(x => x.kind === 'shift' || (x.kind === 'confirmed' && countsAsWork(x, shifts)))
       .map(x => [new Date(x.start).getTime(), new Date(x.end).getTime()])
       .sort((a, b) => a[0] - b[0])
       .forEach(([start, end]) => {
@@ -3156,10 +3162,10 @@
       return { id: u.id, name: decodeText(u.name), email: u.email, fulltime: u.jobType === 'fulltime', hours: countWeekHours(mine), days: keys.map(key => mine.filter(x => x.day === key)) };
     });
 
-    const onDuty = list => list.some(x => x.kind === 'shift') || (list.some(x => x.kind === 'confirmed') && !list.some(x => x.col === 'shifts'));
+    const onDuty = list => countWeekHours(list) > 0;
     const staffing = manager && typeof window.getWeekStaffing === 'function' ? window.getWeekStaffing(keys, items) : null;
     return {
-      manager, mobile, today: todayKey(),
+      manager, mobile, me: user.id, canArrange: hasUserPerm(user, 'manageShifts'), today: todayKey(),
       picked: mobile || dayPanelOpen ? toDateInput(calendar.getDate()) : '',
       days: dates.map((d, i) => ({
         key: keys[i], month: d.getMonth() + 1, date: d.getDate(), weekday: WEEKDAY_NAMES[d.getDay()], weekend: i > 4,
@@ -3247,22 +3253,26 @@
       const label = `${row.name} ${formatPeriod(item.start, item.end)} ${KIND_LABELS[item.kind]}`;
       const className = `wt-chip is-${item.kind}`;
       if(model.mobile) { cell.append(makeEl('span', { className }, parts)); return; }
-      const canAssign = model.manager && item.kind === 'available';
+      const canAssign = model.canArrange && item.kind === 'available';
       cell.append(keyedButton(`item:${item.id}`, { className, title: canAssign ? `${label}\n點一下排進班表` : label, onclick: ev => canAssign ? assignAvailability(item, ev.currentTarget) : openWeekItem(item) }, parts));
     });
+    if(!model.mobile && model.canArrange && canAddHalf(items)) {
+      cell.append(keyedButton(`more:${row.id}:${day.key}`, { className: 'wt-more', text: '＋', title: `${row.name} ${dayText}再加一段（兩頭班）`, onclick: () => openSecondHalf(items[0], row) }));
+    }
     if(items.length === 0) {
-      cell.append(model.mobile
-        ? makeEl('span', { className: 'wt-off', text: '休' })
-        : keyedButton(`off:${row.id}:${day.key}`, { className: 'wt-off', title: model.manager ? `新增 ${row.name} ${dayText}的班次` : `登記 ${dayText}可上班`, onclick: () => openCreateForm(day.key, row.email) }, [makeEl('span', { text: '休' })]));
+      const canAdd = !model.mobile && (model.canArrange || row.id === model.me);
+      cell.append(canAdd
+        ? keyedButton(`off:${row.id}:${day.key}`, { className: 'wt-off', title: model.canArrange ? `新增 ${row.name} ${dayText}的班次` : `登記 ${dayText}可上班`, onclick: () => openCreateForm(day.key, row.email) }, [makeEl('span', { text: '休' })])
+        : makeEl('span', { className: 'wt-off', text: '休' }));
     }
     return cell;
   }
 
   function buildWeekLegend(model){
-    const labels = !model.mobile && model.manager ? { ...KIND_LABELS, available: '可上班，點一下排進班表' } : KIND_LABELS;
+    const labels = !model.mobile && model.canArrange ? { ...KIND_LABELS, available: '可上班，點一下排進班表' } : KIND_LABELS;
     return makeEl('div', { className: 'wt-legend' }, [
       ...['shift', 'confirmed', 'available', 'leave'].map(kind => makeEl('span', {}, [makeEl('i', { className: `wt-mark is-${kind}` }), labels[kind]])),
-      model.mobile ? null : makeEl('span', { text: '點空格可以新增，點日期看那天的細節' })
+      model.mobile ? null : makeEl('span', { text: `點空格可以新增，${model.canArrange ? '有班的格子按「＋」再加一段（兩頭班），' : ''}點日期看那天的細節` })
     ]);
   }
 
@@ -3271,10 +3281,10 @@
     const index = model.days.findIndex(d => d.key === model.picked);
     const day = model.days[index];
     const people = model.groups.flatMap(g => g.rows);
-    const items = people.flatMap(row => row.days[index].map(item => ({ ...item, name: row.name })))
+    const items = people.flatMap(row => row.days[index].map(item => ({ ...item, name: row.name, email: row.email, canAddHalf: canAddHalf(row.days[index]) })))
       .sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || new Date(a.start) - new Date(b.start));
     const short = day.short && day.short.total > 0 ? day.short : null;
-    const canAdd = model.manager || day.key >= model.today;
+    const canAdd = model.canArrange || day.key >= model.today;
 
     return makeEl('section', { className: 'wt-panel', id: 'weekDayPanel' }, [
       makeEl('h3', {}, [
@@ -3286,7 +3296,7 @@
       items.length > 0
         ? makeEl('ul', { className: 'wt-items' }, items.map(item => buildDayItem(model, item)))
         : makeEl('p', { className: 'muted', text: model.manager ? '這天還沒有人排班。' : '這天沒有班。' }),
-      canAdd ? keyedButton(`add:${day.key}`, { className: 'wt-add', text: model.manager ? '＋ 新增班次' : '＋ 登記可上班', onclick: () => openCreateForm(day.key) }) : null
+      canAdd ? keyedButton(`add:${day.key}`, { className: 'wt-add', text: model.canArrange ? '＋ 新增班次' : '＋ 登記可上班', onclick: () => openCreateForm(day.key) }) : null
     ]);
   }
 
@@ -3300,8 +3310,41 @@
         makeEl('span', { className: 'wt-time', text: `${timeOf(item.start)}–${endsNextDay ? '隔天 ' : ''}${timeOf(item.end)}` }),
         makeEl('span', { className: 'wt-status', text: status })
       ]),
-      model.manager && item.kind === 'available' ? keyedButton(`assign:${item.id}`, { className: 'wt-assign', text: '排進去', onclick: ev => assignAvailability(item, ev.currentTarget) }) : null
+      model.canArrange && item.kind === 'available' ? keyedButton(`assign:${item.id}`, { className: 'wt-assign', text: '排進去', onclick: ev => assignAvailability(item, ev.currentTarget) }) : null,
+      model.canArrange && item.canAddHalf ? keyedButton(`half:${item.id}`, { className: 'wt-half', text: '＋ 加一段', title: '兩頭班：同一天再排一段', onclick: () => openSecondHalf(item, item) }) : null
     ]);
+  }
+
+  // 那天只有一段班，可以再加一段變成兩頭班
+  function canAddHalf(items){
+    return items.length === 1 && ['shift', 'confirmed'].includes(items[0].kind);
+  }
+
+  function openSecondHalf(item, { name, email }){
+    const [from, to] = guessOtherHalf(item);
+    const [, month, date] = item.day.split('-').map(Number);
+    openCreateForm(item.day, email, { from, to, title: `${name} ${month}/${date} 再加一段（兩頭班）` });
+  }
+
+  // 另一段先帶入店裡以前排兩頭班用的時間，搭配過同一段的優先；沒排過就用晚上或中午
+  function guessOtherHalf(item){
+    const clock = x => [timeOf(x.start), timeOf(x.end)];
+    const isFree = ([from, to]) => to <= timeOf(item.start) || from >= timeOf(item.end);
+    const mine = clock(item).join();
+    const byDay = new Map();
+    for(const s of rosterData.shifts) {
+      if(s.status === 'canceled' || s.status === 'leave') continue;
+      const key = `${s.employeeId}|${toDateInput(s.start)}`;
+      byDay.set(key, [...(byDay.get(key) || []), clock(s)]);
+    }
+    const votes = new Map();
+    for(const halves of byDay.values()) {
+      const weight = halves.some(h => h.join() === mine) ? 1000 : 1;
+      if(halves.length > 1) halves.filter(isFree).forEach(h => votes.set(h.join(), (votes.get(h.join()) || 0) + weight));
+    }
+    const [usual] = [...votes].sort((a, b) => b[1] - a[1]);
+    if(usual) return usual[0].split(',');
+    return [['17:00', '21:00'], ['10:30', '14:30'], [timeOf(item.end), '22:00'], ['09:00', timeOf(item.start)]].find(half => isFree(half) && half[0] < half[1]) || [];
   }
 
   // 點日期：手機換成那一天的名單；電腦再點一次就收起來
@@ -3440,6 +3483,7 @@
     if(mfTimePicker) mfTimePicker.setRange(opts.start || new Date(), opts.end || new Date(Date.now() + 8 * 3600000));
     mfEmail.value = opts.email || '';
     el('mfConfirmed').checked = false;
+    el('mfTitle').textContent = opts.title || '📅 新增排班 / 可用時間';
     // show/hide email & hint
     const isShift = mfType.value === 'shift';
     mfEmail.style.display = isShift ? 'block' : 'none';
@@ -3601,7 +3645,7 @@
     
     el('dfConfirmed').checked = Boolean(opts.confirmed);
     showDeskFields();
-    deskTitle.textContent = deskState.mode === 'edit' ? '編輯時間' : '建立項目';
+    deskTitle.textContent = opts.title || (deskState.mode === 'edit' ? '編輯時間' : '建立項目');
     renderPresetsUI();
     showModal(deskOverlay);
   }
@@ -4296,7 +4340,10 @@
 
       const shifts = shiftsRes, avails = availsRes;
       const users = Array.isArray(usersRes) ? usersRes : [];
-      if (users.length > 0) window.cachedUsers = users;
+      if (users.length > 0) {
+        window.cachedUsers = users;
+        fillEmployeeOptions(users); // 登入後才新增的員工，也要能馬上排班
+      }
       rosterData = { shifts, avails, users };
 
       // 計算資料指紋：若為背景靜默同步且班表完全沒變，直接跳過 DOM 重繪以保持零閃爍
@@ -4654,18 +4701,22 @@
     try {
       const users = await apiGetUsers();
       window.cachedUsers = users;
-      let optionsHtml = '<option value="">請選擇員工...</option>';
-      users.forEach(u => {
-        const name = u.name || '無名';
-        optionsHtml += `<option value="${safeText(u.email)}">${safeText(name)}</option>`;
-      });
-      const mf = document.getElementById('mfEmail');
-      const df = document.getElementById('dfEmail');
-      if(mf) mf.innerHTML = optionsHtml;
-      if(df) df.innerHTML = optionsHtml;
+      fillEmployeeOptions(users);
     } catch(e) {
       console.error('Failed to load employee options:', e);
     }
+  }
+
+  // 「指派員工」的選單：名單有變才重填，也保留已經選好的人，表單開著時不會被打斷
+  function fillEmployeeOptions(users){
+    const people = [['', '請選擇員工...'], ...users.map(u => [u.email, decodeText(u.name) || '無名'])];
+    [mfEmail, dfEmail].forEach(select => {
+      if([...select.options].map(o => `${o.value}\n${o.textContent}`).join() === people.map(p => p.join('\n')).join()) return;
+      const chosen = select.value;
+      select.replaceChildren(...people.map(([value, text]) => makeEl('option', { value, text })));
+      select.value = chosen;
+      if(select.selectedIndex < 0) select.value = ''; // 選好的人剛被刪掉
+    });
   }
 
   // 標頭按鈕：沒有權限就藏起來，有權限時交給樣式決定（手機放不下的收在選單裡）
@@ -5335,14 +5386,17 @@
     return `${compact(startIso)}-${compact(endIso)}`;
   }
 
-  // 某個人某一天在班表上要顯示的內容：全部時段，請假寫「請假」，沒有班寫「休」
-  function describeRosterDay(shifts, userId, dateStr) {
-    const day = shifts
-      .filter(s => s.employeeId === userId && s.status !== 'canceled' && toDateInput(s.start) === dateStr)
-      .sort((a, b) => new Date(a.start) - new Date(b.start));
-    if(day.length === 0) return ['休'];
-    const working = day.filter(s => s.status !== 'leave').map(s => formatShiftHours(s.start, s.end));
-    return working.length < day.length ? [...working, '請假'] : working;
+  // 某個人某一天在班表上要顯示的內容：全部時段，請假寫「請假」，沒有班寫「休」。
+  // planned 是主管已經排成班次的，其他是員工登記的「確定上班」
+  function describeRosterDay(shifts, avails, userId, dateStr) {
+    const recordsOf = list => list.filter(x => x.employeeId === userId && x.status !== 'canceled' && toDateInput(x.start) === dateStr);
+    const dayShifts = recordsOf(shifts);
+    const working = [
+      ...dayShifts.filter(s => s.status !== 'leave').map(s => ({ ...s, planned: true })),
+      ...recordsOf(avails).filter(a => countsAsWork(a, dayShifts))
+    ].sort((a, b) => new Date(a.start) - new Date(b.start)).map(x => ({ text: formatShiftHours(x.start, x.end), planned: Boolean(x.planned) }));
+    if(dayShifts.some(s => s.status === 'leave')) working.push({ text: '請假', leave: true });
+    return working.length > 0 ? working : [{ text: '休', off: true }];
   }
 
   window.renderAdminUsers = renderAdminUsers;
@@ -5374,9 +5428,10 @@
     }
 
     try {
-      const [users, shifts, venueRentals] = await Promise.all([
+      const [users, shifts, avails, venueRentals] = await Promise.all([
         apiGetUsers(),
         apiGetShifts(),
+        apiGetAvailabilities(),
         apiGetVenueRentals().catch(()=>[])
       ]);
 
@@ -5418,9 +5473,10 @@
           groupHtml += `<td style="background:#3a2e2b;color:#ffffff;font-size:14px;font-weight:700;padding:10px 4px;border-radius:6px;text-align:center;">${safeText(u.name)}</td>`;
           
           dates.forEach(d => {
-            const parts = describeRosterDay(shifts, u.id, d.dateStr);
-            const color = parts[0] === '休' ? 'background:#ff8c00;font-size:14px;' : (parts[0] === '請假' ? 'background:#64748b;font-size:14px;' : 'background:#1e1e1e;font-size:13px;');
-            groupHtml += `<td style="${color}color:#ffffff;font-weight:800;padding:10px 4px;border-radius:6px;text-align:center;">${parts.join('<br>')}</td>`;
+            const parts = describeRosterDay(shifts, avails, u.id, d.dateStr);
+            const [first] = parts;
+            const color = first.off ? 'background:#ff8c00;font-size:14px;' : (first.leave ? 'background:#64748b;font-size:14px;' : `background:${parts.some(x => x.planned) ? '#1e1e1e' : '#2563eb'};font-size:13px;`);
+            groupHtml += `<td style="${color}color:#ffffff;font-weight:800;padding:10px 4px;border-radius:6px;text-align:center;">${parts.map(x => x.text).join('<br>')}</td>`;
           });
           groupHtml += `</tr>`;
         });
@@ -5531,9 +5587,10 @@
     btnCopyLineText.onclick = async () => {
       try {
         const dates = getWeekDates(currentExportWeekOffset);
-        const [users, shifts, venueRentals] = await Promise.all([
+        const [users, shifts, avails, venueRentals] = await Promise.all([
           apiGetUsers(),
           apiGetShifts(),
+          apiGetAvailabilities(),
           apiGetVenueRentals().catch(()=>[])
         ]);
 
@@ -5548,13 +5605,13 @@
 
         text += `【 正職 】\n`;
         fulltimeUsers.forEach(u => {
-          const rowShifts = dates.map(d => describeRosterDay(shifts, u.id, d.dateStr).join('、'));
+          const rowShifts = dates.map(d => describeRosterDay(shifts, avails, u.id, d.dateStr).map(x => x.text).join('、'));
           text += `🔹 ${decodeText(u.name)}：${rowShifts.join(' | ')}\n`;
         });
 
         text += `\n【 Pt 】\n`;
         ptUsers.forEach(u => {
-          const rowShifts = dates.map(d => describeRosterDay(shifts, u.id, d.dateStr).join('、'));
+          const rowShifts = dates.map(d => describeRosterDay(shifts, avails, u.id, d.dateStr).map(x => x.text).join('、'));
           text += `🔸 ${decodeText(u.name)}：${rowShifts.join(' | ')}\n`;
         });
 
@@ -5734,8 +5791,9 @@
   const btnSubmitAiQuickShift = document.getElementById('btnSubmitAiQuickShift');
   const aiQuickTextInput = document.getElementById('aiQuickTextInput');
 
-  async function executeAiQuickShift() {
-    const text = aiQuickTextInput ? aiQuickTextInput.value.trim() : '';
+  // choice 是回答小幫手的問題（例如「兩段都要」），不用改輸入框的內容
+  async function executeAiQuickShift(choice = '') {
+    const text = choice || (aiQuickTextInput ? aiQuickTextInput.value.trim() : '');
     const recordType = document.getElementById('aiQuickRecordType')?.value || 'auto';
     const resultBox = document.getElementById('aiQuickResultBox');
     if (!text) {
@@ -5754,6 +5812,7 @@
         body: JSON.stringify({ text, speaker, recordType, autoApply: false })
       });
       if (data.kind === 'confirm') renderAiShiftConfirm(data);
+      else if (data.kind === 'choose') renderAiShiftChoices(data);
       else renderAiShiftMessage(data.chatReply || data.message || '嗨！有什麼我可以幫您的嗎？☕', data.kind === 'chat' ? `💬 To me 小幫手回覆（${data.engine}）` : '');
     } catch (err) {
       renderAiShiftError(err);
@@ -5767,6 +5826,15 @@
       title && makeEl('div', { text: title, style: 'color:#60a5fa;font-weight:700;margin-bottom:4px;' }),
       makeEl('div', { text: decodeText(message), style: 'line-height:1.6;white-space:pre-wrap;' })
     );
+  }
+
+  function renderAiShiftChoices(data) {
+    renderAiShiftMessage(data.message);
+    document.getElementById('aiQuickResultBox').append(makeEl('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;' },
+      data.choices.map(c => makeEl('button', {
+        type: 'button', className: 'btn-small', text: c.label, style: 'width:auto !important;padding:8px 18px !important;',
+        onclick: () => executeAiQuickShift(c.text)
+      }))));
   }
 
   function renderAiShiftError(err) {
@@ -5811,7 +5879,7 @@
   }
 
   if (btnSubmitAiQuickShift) {
-    btnSubmitAiQuickShift.onclick = executeAiQuickShift;
+    btnSubmitAiQuickShift.onclick = () => executeAiQuickShift();
   }
   if (aiQuickTextInput) {
     aiQuickTextInput.addEventListener('keydown', (e) => {
@@ -5886,7 +5954,7 @@
 
 
 
-<script src="/app.js?v=20261231d"></script>
+<script src="/app.js?v=20270102a"></script>
 </body>
 
 </html>

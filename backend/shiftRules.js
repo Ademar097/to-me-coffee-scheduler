@@ -35,6 +35,14 @@ function timesOverlap(a, b) {
   return Date.parse(a.start) < Date.parse(b.end) && Date.parse(a.end) > Date.parse(b.start);
 }
 
+// 「確定上班」只要沒跟那個人的正式班次重疊就算會來上班：兩頭班常常一段已經排成班次、另一段還是員工登記的。
+// 有重疊的不算，那是排班前登記的同一段時間；shifts 只要傳可能重疊的那幾天
+function countsAsWork(availability, shifts) {
+  return Boolean(availability.confirmed) && !shifts.some(s =>
+    s.employeeId === availability.employeeId && s.status !== 'canceled' && timesOverlap(s, availability)
+  );
+}
+
 function nameOf(data, userId) {
   const user = data.users.find(u => u.id === userId);
   return user ? user.name : '員工';
@@ -283,6 +291,7 @@ module.exports = {
   taiwanTime,
   isOnLeave,
   isWorkingShift,
+  countsAsWork,
   parseShiftTimes,
   findShiftConflict,
   describeConflict,

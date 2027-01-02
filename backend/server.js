@@ -21,7 +21,7 @@ const {
 const { parseShiftMessage, findMentionedPerson, formatDateLabel, serialToDateStr, todaySerial } = require('./shiftParser');
 const { createLineBindCodes, extractBindCode, CODE_TTL_MS } = require('./lineBinding');
 const {
-  RuleError, taiwanDate, taiwanTime, isOnLeave, isWorkingShift, parseShiftTimes, findShiftConflict, describeConflict, assertNoConflict,
+  RuleError, taiwanDate, taiwanTime, isOnLeave, isWorkingShift, countsAsWork, parseShiftTimes, findShiftConflict, describeConflict, assertNoConflict,
   closeRequestsOfShift, findRequest, createShiftRequest, addLeaveRequest, respondToCoverRequest, approveRequest,
   rejectRequest, cancelRequest, setShiftStatus, describeRequest, normalizeOldRequests
 } = require('./shiftRules');
@@ -1510,11 +1510,14 @@ async function renderWeeklyRosterBuffer(data, weekOffset = 0, targetDateStr = nu
   const dates = getWeekDatesForCanvas(weekOffset, targetDateStr);
   const today = getTaiwanDateStr(new Date());
   const toItem = (type, record) => ({ type, start: taiwanTime(record.start), end: taiwanTime(record.end) });
-  // 那天有正式班次就只畫正式班次，沒有才畫員工登記的時間
+  // 那天有正式班次時，員工登記的時間只畫沒重疊的「確定上班」；沒有正式班次才全部畫出來
   const itemsOf = (userId, dateStr) => {
     const shifts = recordsOnDate(data.shifts, userId, dateStr);
-    if (shifts.length > 0) return shifts.map(s => toItem(isOnLeave(s) ? 'leave' : 'shift', s));
-    return recordsOnDate(data.availabilities, userId, dateStr).map(a => toItem(a.confirmed ? 'confirmed' : 'available', a));
+    const avails = recordsOnDate(data.availabilities, userId, dateStr).filter(a => shifts.length === 0 || countsAsWork(a, shifts));
+    return [
+      ...shifts.map(s => toItem(isOnLeave(s) ? 'leave' : 'shift', s)),
+      ...avails.map(a => toItem(a.confirmed ? 'confirmed' : 'available', a))
+    ].sort((a, b) => a.start.localeCompare(b.start));
   };
   const staff = getRosterStaff(data);
   const isFulltime = u => (u.jobType || (isManagerRole(u) ? 'fulltime' : 'pt')) === 'fulltime';
@@ -2064,14 +2067,15 @@ const CLAIMS_SHIFT_RE = new RegExp([
   '(?:登記|安排|排班|報班|請假|記錄|紀錄|更新|修改|調整)(?:好|完成|成功|完畢)',
   '[幫為替][你您妳].{0,10}(?:登記|安排|排班?|報班|請假|記錄|紀錄|記|改|取消)(?:了|好|囉|嘍|完)',
   '(?:\\d{1,2}\\s*[/月]\\s*\\d{1,2}|[今明後]天|[這本下]?週[一二三四五六日]?|(?:星期|禮拜)[一二三四五六日天])[^，。！？!?,\\n]{0,20}(?:(?:可以?|能|要|會|有|沒有?|不用|不必|需要|確定)(?:去|來)?(?:上班|排班|班(?![機車次級導]))|請假|休假)(?!嗎|的話|上課)',
-  '\\d{1,2}(?::\\d{2}|\\s*點半?)[^，。！？!?,\\n]{0,8}(?:上班|下班|的班|班次)'
+  '\\d{1,2}(?::\\d{2}|\\s*點半?)[^，。！？!?,\\n]{0,8}(?:上班|下班|的班|班次)',
+  '兩頭班[^。！？!?\\n]{0,8}(?:知道了|收到|了解|沒問題|記住|記得|可以喔|ok)'
 ].join('|'));
 
 const CLAIMS_NOTIFY_RE = /(?:我|已經?|幫[你您妳]).{0,8}(?:通知|轉告|轉達|告知|回報)(?:給|一下)?.{0,4}(?:店長|主管|老闆|同事|大家|他們)/;
 
 function shiftHowTo() {
   const day = shortDate(serialToDateStr(todaySerial() + 1));
-  return `• 報班：「${day} 9:00-14:00 可以上班」\n• 請假：「${day} 請假」\n• 查班表：「查班表」或「明天誰上班」`;
+  return `• 報班：「${day} 9:00-14:00 可以上班」\n• 兩頭班：「${day} 10:00-14:00 17:00-21:00」\n• 請假：「${day} 請假」\n• 查班表：「查班表」或「明天誰上班」`;
 }
 
 function keepChatHonest(reply, isWorkTopic) {
@@ -2874,14 +2878,31 @@ function recordsOnDate(list, employeeId, date) {
 
 const toSlots = records => records.map(r => ({ start: taiwanTime(r.start), end: taiwanTime(r.end).replace('00:00', '24:00') }));
 const slotsText = slots => slots.map(t => `${t.start}-${t.end}`).join('、');
-const slotsOverlap = (a, b) => a.some(x => b.some(y => x.start < y.end && x.end > y.start));
+const endOfSlot = slot => (slot.end > slot.start ? slot.end : '24:00'); // 跨夜的班只看當天
+const slotsOverlap = (a, b) => a.some(x => b.some(y => x.start < endOfSlot(y) && endOfSlot(x) > y.start));
+const sortSlots = slots => [...slots].sort((a, b) => a.start.localeCompare(b.start));
+const otherSlots = (slots, times) => slots.filter(slot => !slotsOverlap([slot], times)); // 跟 times 沒有重疊的那幾段
 
-// 確認前先把每一筆的時間定下來：本人看到什麼，之後就寫入什麼
+// 這個人那天有哪幾段時間：已經存的，再依序套上 earlier（前面說過、還沒寫入的）。正式班次跟登記的時間分開看
+function slotsOfDay(entry, earlier, data) {
+  const isShift = entry.status === 'shift';
+  const stored = isShift ? data.shifts.filter(isWorkingShift) : data.availabilities;
+  return earlier.filter(e => entryKey(e) === entryKey(entry)).reduce((slots, e) => {
+    if (e.status === 'leave') return [];
+    if ((e.status === 'shift') !== isShift) return slots;
+    return sortSlots([...(e.append ? otherSlots(slots, e.times) : []), ...e.times]);
+  }, toSlots(recordsOnDate(stored, entry.employeeId, entry.date)));
+}
+
+// 確認前先把每一筆的時間定下來：本人看到什麼，之後就寫入什麼。
+// append 是「同一天多一段」：只換掉時間重疊的，其他段保留；不是 append 就以這次的為準，整天換掉
 function prepareShiftEntries(entries, data) {
-  return entries.map(entry => {
+  const done = [];
+  const prepare = entry => {
     const dayShifts = recordsOnDate(data.shifts, entry.employeeId, entry.date);
     const onLeave = dayShifts.some(isOnLeave);
     if (entry.status === 'leave') {
+      if (entry.only) return { ...entry, notes: [`只刪除 ${slotsText(entry.only)}`] };
       const avails = toSlots(recordsOnDate(data.availabilities, entry.employeeId, entry.date));
       const shifts = toSlots(dayShifts.filter(isWorkingShift));
       const notes = [];
@@ -2894,7 +2915,8 @@ function prepareShiftEntries(entries, data) {
     const isShift = entry.status === 'shift';
     const records = recordsOnDate(isShift ? data.shifts : data.availabilities, entry.employeeId, entry.date);
     const existing = toSlots(records);
-    const next = { ...entry, notes: entry.inheritedTime ? ['沒寫時間，沿用前面說的時間'] : [] };
+    const next = { ...entry, append: Boolean(entry.append), notes: entry.inheritedTime ? ['沒寫時間，沿用前面說的時間'] : [] };
+    if (done.some(e => entryKey(e) === entryKey(entry))) return next; // 同一天的第二筆，前面那筆已經說明過原本的時間
 
     if (!entry.hasExplicitTime) {
       const registered = isShift && existing.length === 0
@@ -2907,18 +2929,22 @@ function prepareShiftEntries(entries, data) {
         next.notes.push(`沒寫時間，先用 ${slotsText(entry.times)}`);
       }
     }
-    next.append = Boolean(entry.append && existing.length > 0 && !slotsOverlap(existing, next.times));
-    if (existing.length > 0 && !next.append && slotsText(existing) !== slotsText(next.times)) {
-      next.notes.push(`會取代原本的 ${slotsText(existing)}`);
-    }
-    if (entry.status === 'available' && !next.append && records.some(r => r.confirmed)) {
-      next.notes.push('會從「確定上班」改回「可上班」');
-    }
-    if (onLeave) next.notes.push(isShift ? '⚠️ 那天原本已核准請假，會改回上班' : '⚠️ 那天已核准請假，要改回上班請找主管');
+    const kept = next.append ? otherSlots(existing, next.times) : [];
+    const replacedRecords = records.filter((r, i) => !kept.includes(existing[i]));
+    const replaced = toSlots(replacedRecords);
+    const stays = kept.filter(slot => !isOnLeave(records[existing.indexOf(slot)]));
+    const changed = replaced.filter(slot => !next.times.some(t => slotsText([t]) === slotsText([slot]))); // 一模一樣的那段不算取代
+    if (changed.length > 0) next.notes.push(`會取代原本的 ${slotsText(changed)}`);
+    if (stays.length > 0) next.notes.push(`原本的 ${slotsText(stays)} 保留`);
+    if (entry.status === 'available' && replacedRecords.some(r => r.confirmed)) next.notes.push('會從「確定上班」改回「可上班」');
+    if (isShift && replacedRecords.some(isOnLeave)) next.notes.push('⚠️ 那天原本已核准請假，會改回上班');
+    if (!isShift && onLeave) next.notes.push('⚠️ 那天已核准請假，要改回上班請找主管');
     if (entry.isPast) next.notes.push('⚠️ 這是過去的日期');
     if (entry.isFar) next.notes.push('⚠️ 日期很遠，請確認年份');
     return next;
-  });
+  };
+  for (const entry of entries) done.push(prepare(entry));
+  return done;
 }
 
 function describeShiftEntry(entry, showName) {
@@ -2954,21 +2980,73 @@ const shortDate = dateStr => `${Number(dateStr.slice(5, 7))}/${Number(dateStr.sl
 const entryKey = e => `${e.employeeId}|${e.date}`;
 const MAX_PENDING_DAYS = 60; // LINE 一則訊息最多 5,000 字
 
-// 還沒確認的內容加上這一句：同一個人同一天以新的為準，沒寫時間就沿用前面說的；「另外…」則是同一天多一段時間
+// 還沒確認的內容加上這一句
 function addToPending(pending, entries) {
-  const merged = new Map(pending.map(e => [entryKey(e), e]));
+  let merged = [...pending];
   for (const entry of entries) {
-    const old = merged.get(entryKey(entry));
-    const working = old && old.status !== 'leave' && entry.status !== 'leave';
-    if (working && !entry.hasExplicitTime) {
-      merged.set(entryKey(entry), { ...entry, times: old.times, hasExplicitTime: old.hasExplicitTime });
-    } else if (working && entry.append && old.status === entry.status && !slotsOverlap(old.times, entry.times)) {
-      merged.set(entryKey(entry), { ...old, times: [...old.times, ...entry.times].sort((a, b) => a.start.localeCompare(b.start)) });
-    } else {
-      merged.set(entryKey(entry), entry);
-    }
+    const sameDay = merged.filter(e => entryKey(e) === entryKey(entry));
+    merged = [...merged.filter(e => !sameDay.includes(e)), ...combineDay(sameDay, entry)];
   }
-  return [...merged.values()].sort((a, b) => a.date.localeCompare(b.date));
+  return merged.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+// 同一個人同一天：以新的為準，沒寫時間就沿用前面說的；append 是多一段，只換掉時間重疊的。
+// 兩段的狀態不同（一段確定、一段可以）時會是兩筆，第二筆一定是 append，寫入時才不會蓋掉第一筆
+function combineDay(sameDay, entry) {
+  const working = sameDay.filter(e => e.status !== 'leave');
+  if (entry.status === 'leave' || working.length === 0) return [entry];
+  const { append } = working[0];
+  if (!entry.hasExplicitTime) {
+    return [{ ...entry, append, times: sortSlots(working.flatMap(e => e.times)), hasExplicitTime: working.some(e => e.hasExplicitTime) }];
+  }
+  if (!entry.append) return [entry];
+  const rest = working.map(e => ({ ...e, times: otherSlots(e.times, entry.times) })).filter(e => e.times.length > 0);
+  const twin = rest.find(e => e.status === entry.status);
+  const day = twin ? rest.map(e => (e === twin ? { ...e, times: sortSlots([...e.times, ...entry.times]), hasExplicitTime: true } : e)) : [...rest, entry];
+  return day.map((e, i) => ({ ...e, append: i > 0 || append }));
+}
+
+// 那天已經有別段時間、這次說的又沒有重疊：可能是兩頭班，也可能是要改時間，分不出來就要問。
+// 回傳 entries（照「兩段都要」處理好的內容）和 unclear（要問的那幾天）
+function compareWithSameDay(entries, earlier, data, correcting) {
+  const unclear = [];
+  const both = entries.map(entry => {
+    if (entry.status === 'leave' || entry.append || !entry.hasExplicitTime) return entry;
+    const slots = slotsOfDay(entry, earlier, data);
+    const kept = otherSlots(slots, entry.times);
+    if (kept.length === 0) return entry;
+    // 「改成 17-22」：跟其中一段重疊就只改那一段；都沒重疊，或跟其中一段一模一樣，就是整天只要這個時間
+    if (correcting) {
+      const repeats = entry.times.every(t => slots.some(slot => slotsText([slot]) === slotsText([t])));
+      return kept.length < slots.length && !repeats ? { ...entry, append: true } : entry;
+    }
+    unclear.push({ entry, slots, said: earlier.some(e => entryKey(e) === entryKey(entry)) });
+    return { ...entry, append: true };
+  });
+  return { entries: both, unclear };
+}
+
+const KEEP_BOTH = '兩段都要';
+const KEEP_BOTH_RE = /^(?:兩頭班?|[兩二2](?:個時段|[段個邊頭])(?:時間)?[都全]?(?:要|上|可以|可|行|ok|有|排)?(?:上班?)?|(?:都|全部?都?)(?:要|上|可以|行|排)(?:上班?)?|也要上?|加(?:上去|進去|一段)?)[喔啊的了哦唷\s!。.~]*$/i;
+const KEEP_NEW_RE = /^(?:只要|只有|只上|改成?|換成?)?(?:後面|第二|新的|這次|剛剛)(?:說的|的|那段|這段|那個|這個|段|個)*(?:就好|就可以)?[喔啊的了哦唷\s!。.~]*$/;
+
+function buildSameDayOptions(entries, both, earlier) {
+  const times = [...new Set(entries.map(e => slotsText(e.times)))];
+  const keepNew = times.length === 1 && times[0].length <= 12 ? `只要 ${times[0]}` : '只要後面說的';
+  const sameDays = earlier.filter(e => entries.some(x => entryKey(x) === entryKey(e)));
+  return [
+    { text: KEEP_BOTH, label: KEEP_BOTH, accepts: KEEP_BOTH_RE, entries: addToPending(sameDays, both) },
+    { text: keepNew, label: keepNew, accepts: KEEP_NEW_RE, entries }
+  ];
+}
+
+function buildSameDayText(unclear, options, actorId) {
+  const showName = unclear.some(({ entry }) => entry.employeeId !== actorId);
+  const lines = unclear.map(({ entry, slots, said }) => {
+    const before = said ? '前面說' : (entry.status === 'shift' ? '已經排了' : '已經登記');
+    return `${showName ? `${entry.employeeName} ` : ''}${formatDateLabel(entry.date)} ${before} ${slotsText(slots)}，這次說 ${slotsText(entry.times)}。`;
+  });
+  return `${lines.join('\n')}\n兩段都要上，還是改成後面說的？這次說的還沒登記。\n\n請回「${options[0].text}」或「${options[1].text}」；都不對請回「取消」。`;
 }
 
 // 這句沒寫時間、沿用了同一天前面說的時間時，把時間補進 carry，再下一句才接得對
@@ -2984,9 +3062,22 @@ function carryWithTimes(carry, entries) {
   };
 }
 
+// 同一天變成兩段時，把兩段都放進 carry，下一句「改成 17-22」才知道要改哪一段
+function carryWithDays(carry, entries) {
+  if (!carry || !carry.segments) return carry;
+  return {
+    ...carry,
+    segments: carry.segments.map(seg => {
+      const days = seg.dates.map(d => entries.filter(e => e.status !== 'leave' && e.date === serialToDateStr(d.serial)).flatMap(e => e.times));
+      const same = days.length > 0 && days[0].length > 0 && days.every(times => slotsText(sortSlots(times)) === slotsText(sortSlots(days[0])));
+      return same ? { ...seg, times: sortSlots(days[0]) } : seg;
+    })
+  };
+}
+
 // 聊天或查班表插進來時，提醒還有內容沒登記
 function buildPendingReminder(dialog, actorId) {
-  if (dialog.type === 'choose') return `⏳ 剛剛那句還沒選日期，還沒有登記。要登記請回「${dialog.options.map(o => o.text).join('」或「')}」。`;
+  if (dialog.type === 'choose') return `⏳ 剛剛那句還沒選，還沒有登記。要登記請回「${dialog.options.map(o => o.text).join('」或「')}」。`;
   const showName = shouldShowNames(dialog.entries, actorId);
   const days = dialog.entries.slice(0, 3).map(e => describeShiftEntry({ ...e, notes: [] }, showName)).join('、');
   return `⏳ 還沒登記：${days}${dialog.entries.length > 3 ? ` 等 ${dialog.entries.length} 天` : ''}。要登記請回「對」，不要請回「取消」。`;
@@ -3003,7 +3094,7 @@ function limitToOwnShifts(entries, actor) {
 }
 
 // 把一筆確認過的內容寫進資料（data 必須是剛讀出來的最新資料）
-function applyShiftEntry(data, entry, { actorId, note }) {
+function applyShiftEntry(data, entry, { actorId, note, written = new Set() }) {
   const user = data.users.find(u => u.id === entry.employeeId);
   const label = formatDateLabel(entry.date);
   const base = { user: user ? user.name : entry.employeeName, date: entry.date, status: entry.status, record: null };
@@ -3011,8 +3102,14 @@ function applyShiftEntry(data, entry, { actorId, note }) {
   const nowIso = new Date().toISOString();
 
   if (entry.status === 'leave') {
-    const removed = recordsOnDate(data.availabilities, user.id, entry.date);
+    const registered = recordsOnDate(data.availabilities, user.id, entry.date);
+    const removed = entry.only ? registered.filter(a => slotsOverlap(toSlots([a]), entry.only)) : registered;
     data.availabilities = data.availabilities.filter(a => !removed.includes(a));
+    if (entry.only) {
+      return removed.length > 0
+        ? { ...base, applied: true, action: 'availability_deleted', message: `${label} 已刪除 ${slotsText(toSlots(removed))}` }
+        : { ...base, applied: false, action: 'nothing_to_delete', message: `${label} 沒有登記紀錄可以刪除` };
+    }
     const dayShifts = recordsOnDate(data.shifts, user.id, entry.date);
     const working = dayShifts.filter(isWorkingShift);
     const onLeave = dayShifts.some(isOnLeave);
@@ -3043,7 +3140,10 @@ function applyShiftEntry(data, entry, { actorId, note }) {
   const isShift = entry.status === 'shift';
   const field = isShift ? 'shifts' : 'availabilities';
   const existing = recordsOnDate(data[field], user.id, entry.date);
-  const reusable = entry.append ? [] : [...existing];
+  // append 是同一天多一段：只換掉時間重疊的，其他段不動
+  const reusable = existing.filter(r => !entry.append || slotsOverlap(toSlots([r]), entry.times));
+  const kept = existing.filter(r => !reusable.includes(r) && !written.has(r.id) && !isOnLeave(r));
+  const replacing = reusable.length > 0;
   const toIso = hhmm => new Date(`${entry.date}T${hhmm}:00+08:00`).toISOString();
   if (isShift) {
     // 跟網頁排班用同一套重疊檢查；會被這次取代的班不算
@@ -3074,16 +3174,17 @@ function applyShiftEntry(data, entry, { actorId, note }) {
   if (reusable.length > 0) data[field] = data[field].filter(item => !reusable.includes(item));
   if (isShift) reusable.forEach(shift => closeRequestsOfShift(data, shift.id, '主管重新排班，這個班次已刪除'));
 
-  const verb = existing.length > 0 && !entry.append ? 'updated' : 'created';
+  records.forEach(r => written.add(r.id));
   return {
-    ...base, applied: true, action: `${isShift ? 'shift' : 'availability'}_${verb}`, record: records[0], times: entry.times,
-    message: `${label} ${slotsText(entry.times)} ${STATUS_LABELS[entry.status]}`
+    ...base, applied: true, action: `${isShift ? 'shift' : 'availability'}_${replacing ? 'updated' : 'created'}`, record: records[0], times: entry.times,
+    message: `${label} ${slotsText(entry.times)} ${STATUS_LABELS[entry.status]}${kept.length > 0 ? `（原本的 ${slotsText(toSlots(kept))} 保留）` : ''}`
   };
 }
 
 function applyShiftEntries(entries, { actor, note }) {
   const cleanNote = value => sanitizeString(String(value || '').trim()).slice(0, 200);
-  const results = mutateData(data => entries.map(e => applyShiftEntry(data, e, { actorId: actor.id, note: cleanNote(e.note || note) })));
+  const written = new Set(); // 這次寫入的紀錄：同一天分兩筆時，第二筆不用再說第一筆「保留」
+  const results = mutateData(data => entries.map(e => applyShiftEntry(data, e, { actorId: actor.id, note: cleanNote(e.note || note), written })));
   const showName = shouldShowNames(entries, actor.id);
   const lines = results.map(r => `${r.applied ? '✅' : 'ℹ️'} ${showName ? `${r.user} ` : ''}${r.message}`);
   return { results, message: lines.join('\n') };
@@ -3092,7 +3193,7 @@ function applyShiftEntries(entries, { actor, note }) {
 // 「對，謝謝」「好的店長」這種客套話先去掉再判斷
 const stripPoliteWords = text => text.replace(/(?:[\s,，。.!~]*(?:謝謝|感謝|麻煩了|店長|小幫手|你|您|妳))+[\s,，。.!~]*$/, '');
 const REPLY_YES_RE = /^(?:對|對啊|對呀|對的|對喔|對對|是|是的|沒錯|正確|好|好的|好喔|可以|沒問題|確認|確定|登記|ok|yes|y|嗯+|👌|👍|✅|⭕)(?:[\s,，]*(?:登記|確認|沒錯|可以|麻煩))?[\s!。.~]*$/i;
-const REPLY_NO_RE = /^(?:❌\s*)?(?:不對|不是|錯|錯了|取消|不要|不用|先不要|算了|都不是|no|n)(?:[\s,，]*(?:取消|不要|登記|了))*[\s!。.~]*$/i;
+const REPLY_NO_RE = /^(?:❌\s*)?(?:不對|不是|錯|錯了|取消|不要|不用|先不要|算了|都不是|都不要|都不對|no|n)(?:[\s,，]*(?:取消|不要|登記|了))*[\s!。.~]*$/i;
 const REPLY_CANCEL_RE = /^(?:❌\s*)?(?:取消|算了|不用了?|先不要|不要了|都不是)(?:[\s,，]*(?:取消|不要|登記|了))*[\s!。.~]*$/;
 const CHANGE_TO_CONFIRMED_RE = /^(?:確定|確定上班|確定要上班|改成確定|我要藍色|改成藍色|換藍色|藍色(?:呢)?)[\s?!。.~]*$/;
 const CHANGE_TO_AVAILABLE_RE = /^(?:改成綠色|換綠色|我要綠色|綠色(?:呢)?)[\s?!。.~]*$/;
@@ -3114,7 +3215,7 @@ function finishShiftEntries(dialogKey, requested, { actor, note, carry = null })
  * 處理一句話。回傳的 kind：
  *   chat / query          不是報班，由呼叫端接手聊天或查班表；reminder 是要附上的「還沒登記」提醒
  *   incomplete / unsupported / denied / discarded   直接把 message 回給對方
- *   choose                半夜說「明天」，等對方選日期（options）
+ *   choose                等對方從 options 選一個：半夜說的「明天」是哪一天，或同一天的兩段時間要不要都留
  *   confirm               等對方確認
  *   applied               已經寫入
  *
@@ -3134,12 +3235,30 @@ async function handleShiftCommand({ text, actor, speaker, dialogKey, forceStatus
     const message = buildShiftConfirmText(all, actor.id, { guessed, hasEarlier: all.length > entries.length });
     return { kind: 'confirm', confirmId, entries: all, message, engine, guessed };
   };
+  // 日期跟時間都看懂了：同一天已經有別段時間就先問清楚，不然就請本人確認。
+  // earlier 是前面還沒確認、要一起確認的；known 是連同這句在修正的那幾筆，用來比對同一天的時間。direct 是不用再回「對」，直接登記
+  const settle = async (earlier, entries, { known = earlier, correcting = false, direct = false, ...meta }) => {
+    const data = await readData();
+    const day = compareWithSameDay(entries, known, data, correcting);
+    if (day.unclear.length > 0) {
+      const options = buildSameDayOptions(entries, day.entries, known);
+      const question = buildSameDayText(day.unclear, options, actor.id);
+      setShiftDialog(dialogKey, { type: 'choose', sameDay: true, options, carry: meta.carry, pending: known, note: meta.note || text, question });
+      return { kind: 'choose', options, message: question, engine: meta.engine };
+    }
+    // 「改成 17-22」只改其中一段時，前面說的另一段要留著
+    const others = known.filter(e => !earlier.includes(e) && day.entries.some(x => x.append && entryKey(x) === entryKey(e)));
+    const pendingNow = [...earlier, ...others];
+    if (direct && pendingNow.length === 0) return { ...finish(prepareShiftEntries(day.entries, data), { note: meta.note || text, carry: meta.carry }), engine: meta.engine };
+    return askToConfirm(pendingNow, day.entries, meta);
+  };
 
   if (waiting && (dialog.type === 'detail' ? REPLY_CANCEL_RE : REPLY_NO_RE).test(answer)) {
     // 多半只是日期或時間錯了，記住剩下的部分，下一句只說「12/30」也接得上
     if (inChat && dialog.carry) setShiftDialog(dialogKey, { type: 'rejected', carry: dialog.carry });
     else shiftDialogs.delete(dialogKey);
-    return { kind: 'discarded', message: '好，沒有登記。要改的話，直接說正確的日期或時間就可以。' };
+    const unchanged = dialog.sameDay && dialog.pending.length === 0;
+    return { kind: 'discarded', message: `好，${unchanged ? '這次說的沒有登記，原本登記的沒有變' : '沒有登記'}。要改的話，直接說正確的日期或時間就可以。` };
   }
   if (dialog && dialog.type === 'rejected' && REPLY_YES_RE.test(answer)) {
     return { kind: 'discarded', message: '剛剛那筆已經取消了，沒有登記。要報班請再說一次日期和時間。' };
@@ -3151,10 +3270,16 @@ async function handleShiftCommand({ text, actor, speaker, dialogKey, forceStatus
       return finish(dialog.entries.map(e => ({ ...e, status: 'confirmed' })), dialog);
     }
   }
+  // 同一天的兩段選好了：選項裡已經是那天完整的內容，前面說的同一天就不用再算一次
+  const pickSameDay = option => {
+    const earlier = dialog.pending.filter(e => !option.entries.some(x => entryKey(x) === entryKey(e)));
+    const meta = { note: dialog.note, carry: carryWithDays(dialog.carry, option.entries) };
+    return inChat && earlier.length === 0 ? finish(option.entries, meta) : askToConfirm(earlier, option.entries, meta);
+  };
   if (dialog && dialog.type === 'choose') {
-    const picked = dialog.options.find(o => o.text === answer || o.label.normalize('NFKC') === answer);
-    if (picked && inChat && dialog.pending.length === 0) return finish(picked.entries, { note: dialog.note, carry: picked.carry });
-    if (picked) return askToConfirm(dialog.pending, picked.entries, { note: dialog.note, carry: picked.carry });
+    const picked = dialog.options.find(o => o.text === answer || o.label.normalize('NFKC') === answer || (o.accepts && o.accepts.test(answer)));
+    if (picked && dialog.sameDay) return pickSameDay(picked);
+    if (picked) return settle(dialog.pending, picked.entries, { note: dialog.note, carry: picked.carry, direct: inChat });
     if (REPLY_YES_RE.test(answer)) return { kind: 'choose', options: dialog.options, message: dialog.question };
   }
   if (dialog && dialog.type === 'applied') {
@@ -3162,7 +3287,8 @@ async function handleShiftCommand({ text, actor, speaker, dialogKey, forceStatus
     const status = CHANGE_TO_CONFIRMED_RE.test(answer) ? 'confirmed'
       : (CHANGE_TO_AVAILABLE_RE.test(answer) ? 'available' : (CHANGE_TO_DELETE_RE.test(answer) ? 'leave' : null));
     if (status && changeable.length > 0) {
-      return finish(changeable.map(e => ({ ...e, status, isDelete: status === 'leave', append: false })), dialog);
+      // 剛剛是多加一段的話，只改（或只刪）加上去的那段
+      return finish(changeable.map(e => ({ ...e, status, isDelete: status === 'leave', only: status === 'leave' && e.append ? e.times : null })), dialog);
     }
     if (REPLY_YES_RE.test(answer) && !dialog.chatted) return { kind: 'discarded', message: '剛剛那筆已經登記好了 👌' };
   }
@@ -3211,7 +3337,7 @@ async function handleShiftCommand({ text, actor, speaker, dialogKey, forceStatus
     return outcome;
   }
   // 上一句問了是哪一天、沒有回答就直接講下一句
-  const skipped = (inChat && waiting && dialog.type === 'choose' && !result.fromContext) ? '（剛剛那句還沒選日期，沒有算進來。）\n' : '';
+  const skipped = (inChat && waiting && dialog.type === 'choose' && !result.fromContext) ? '（剛剛那句還沒選，沒有算進來。）\n' : '';
   const own = entries => limitToOwnShifts(entries, actor).entries.map(e => ({ ...e, note: text }));
 
   if (result.options) {
@@ -3229,12 +3355,18 @@ async function handleShiftCommand({ text, actor, speaker, dialogKey, forceStatus
     setShiftDialog(dialogKey, { type: 'choose', options, carry: result.carry, pending: earlier, note: text, question });
     return { kind: 'choose', options, message: `${skipped}${question}`, engine: result.engine };
   }
-  // AI 推測出來的內容一定要本人確認，不能直接寫入
-  if (autoApply && !result.guessed) {
-    const entries = prepareShiftEntries(own(result.entries), await readData());
-    return { ...finish(entries, { note: text, carry: result.carry }), engine: result.engine };
+  const entries = own(result.entries);
+  // 問了「兩段都要，還是改成後面說的」，對方把後面那段再說一次：就是只要後面那段
+  if (dialog && dialog.type === 'choose' && dialog.sameDay && result.fromContext) {
+    const [, keepNew] = dialog.options;
+    const describe = list => list.map(e => `${entryKey(e)} ${slotsText(e.times)}`).join('|');
+    if (describe(entries) === describe(keepNew.entries)) return pickSameDay({ entries });
   }
-  const outcome = await askToConfirm(earlier, own(result.entries), { carry: result.carry, guessed: Boolean(result.guessed), engine: result.engine });
+  // AI 推測出來的內容一定要本人確認，不能直接寫入
+  const outcome = await settle(earlier, entries, {
+    known: pending, correcting: result.correcting, direct: autoApply && !result.guessed,
+    carry: result.carry, guessed: Boolean(result.guessed), engine: result.engine
+  });
   return { ...outcome, message: `${skipped}${outcome.message}` };
 }
 
@@ -3245,9 +3377,11 @@ function describeDay(data, userId, dateStr) {
   const working = shifts.filter(isWorkingShift);
   const parts = [];
   if (working.length > 0) parts.push(`${hours(working)} (正式班次)`);
+  const avails = recordsOnDate(data.availabilities, userId, dateStr);
+  const confirmed = avails.filter(a => countsAsWork(a, shifts)); // 兩頭班可能一段已經排班、另一段還是登記
+  if (shifts.length > 0 && confirmed.length > 0) parts.push(`${hours(confirmed)} (確定上班)`);
   if (working.length < shifts.length) parts.push(`${hours(shifts.filter(isOnLeave))} (請假)`);
   if (parts.length > 0) return parts.join('、');
-  const avails = recordsOnDate(data.availabilities, userId, dateStr);
   return avails.length > 0 ? `${hours(avails)} (${avails.every(a => a.confirmed) ? '確定上班' : '可上班'})` : '';
 }
 
@@ -3816,6 +3950,7 @@ function toShiftCommandResponse(outcome) {
     chatReply: outcome.chatReply || null,
     message: outcome.message || outcome.chatReply || '',
     confirmId: outcome.confirmId || null,
+    choices: (outcome.options || []).map(o => ({ label: o.label, text: o.text })),
     entries,
     results: (outcome.results || []).map(({ record, ...r }) => r),
     // 舊版欄位，保留給既有的外部串接
@@ -4659,11 +4794,16 @@ function buildPublishedRosterSnapshot(data, opts = {}) {
   const userNameMap = new Map();
   (data.users || []).forEach(u => userNameMap.set(u.id, u.name || '員工'));
 
-  const activeShifts = (data.shifts || []).filter(s => {
-    if (!isWorkingShift(s)) return false;
-    const ds = getTaiwanDateStr(s.start);
+  // 跟匯出的週班表同一套規則：正式班次，加上沒有跟正式班次重疊的「確定上班」
+  const inRange = record => {
+    const ds = getTaiwanDateStr(record.start);
     return ds >= startDateStr && ds <= endDateStr;
-  });
+  };
+  const rangeShifts = (data.shifts || []).filter(inRange);
+  const activeShifts = [
+    ...rangeShifts.filter(isWorkingShift),
+    ...(data.availabilities || []).filter(a => inRange(a) && countsAsWork(a, rangeShifts))
+  ];
 
   const days = datesList.map(d => {
     const dayShifts = activeShifts

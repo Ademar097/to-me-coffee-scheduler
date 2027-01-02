@@ -1223,6 +1223,7 @@ body.dark-mode {
 }
 
 .wt-cell {
+  position: relative;
   height: 54px;
   padding: 4px !important;
   vertical-align: middle;
@@ -1296,6 +1297,31 @@ button.wt-off:hover::after, button.wt-off:focus-visible::after {
   content: '＋';
   font-size: 18px;
 }
+
+/* 有班的格子：滑過去右下角出現「＋」，再加一段（兩頭班）；沒有滑鼠的裝置一直顯示 */
+.wt-more, .wt-more:hover {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--wt-surface);
+  box-shadow: inset 0 0 0 1.5px var(--primary), 0 1px 4px rgba(15, 23, 42, 0.25);
+  transform: none;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--primary);
+  opacity: 0;
+}
+.wt-more:hover { background: var(--primary); color: #ffffff; }
+.wt-cell:hover .wt-more, .wt-more:focus-visible { opacity: 1; }
+@media (hover: none) { .wt-more { opacity: 1; } }
 
 .is-dense .wt-cell { height: 44px; padding: 3px !important; }
 .is-dense .wt-chip, .is-dense .wt-off { min-height: 36px; }
@@ -1426,6 +1452,22 @@ button.wt-off:hover::after, button.wt-off:focus-visible::after {
   white-space: nowrap;
   flex-shrink: 0;
 }
+
+.wt-half, .wt-half:hover {
+  width: auto;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--input-border);
+  transform: none;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--text-main);
+}
+.wt-half:hover { box-shadow: inset 0 0 0 1.5px var(--primary); color: var(--primary); }
 
 .wt-add, .wt-add:hover {
   margin-top: 12px;
@@ -1593,6 +1635,13 @@ body.dark-mode .toast button:hover { background: rgba(15, 23, 42, 0.08); }
   .vb-today, .vb-view { padding: 0 6px; }
   .vb-prev, .vb-next { padding: 0; }
   .wt-chip, .wt-chip:hover { font-size: 11px; }
+}
+
+/* 放了時間選擇器的視窗，比手機畫面高時可以往下捲到按鈕 */
+#eventActionOverlay .modal-box, #deskForm {
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
 }
 
 /* ==========================================================================

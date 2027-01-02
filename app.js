@@ -350,13 +350,14 @@
     const periods = demands.periods || DEFAULT_DEMANDS.periods;
     const calcMode = demands.calcMode || 'coverage';
 
-    // 那天有正式班次的人只看正式班次（請假的不算人力），沒有才看「確定上班」
+    // 正式班次都算人力（請假的除外）；「確定上班」只要沒跟那個人的班次重疊也算，兩頭班才不會少算一段
     const eventsOfDay = (allCalendarEvents || []).filter(ev => ev.start && ev.extendedProps && toLocalDateStr(ev.start) === dateStr);
-    const scheduled = new Set(eventsOfDay.filter(ev => ev.extendedProps.col === 'shifts').map(ev => ev.extendedProps.employeeId));
+    const shiftsOfDay = eventsOfDay.filter(ev => ev.extendedProps.col === 'shifts');
+    const overlapsShift = ev => shiftsOfDay.some(s => s.extendedProps.employeeId === ev.extendedProps.employeeId && s.start < ev.end && s.end > ev.start);
     const dayEvents = eventsOfDay.filter(ev => {
       const props = ev.extendedProps;
       if (props.col === 'shifts') return props.status !== 'leave';
-      return props.col === 'availabilities' && props.confirmed === true && !scheduled.has(props.employeeId);
+      return props.col === 'availabilities' && props.confirmed === true && !overlapsShift(ev);
     });
 
     let totalRequired = 0;
@@ -1069,8 +1070,8 @@
     return true;
   }
 
-  // 薪資試算表上方的提醒：有登記但沒有計入的時段，以及低於最低工資的薪資（相同原因的人列在一起）
-  function renderPayrollNotices(skippedList, wages, dateStr) {
+  // 薪資試算表上方的提醒：沒有計入的時段、計入了但還沒排成班次的時段，以及低於最低工資的薪資（相同原因的人列在一起）
+  function renderPayrollNotices(skippedList, unplannedList, wages, dateStr) {
     const box = document.getElementById('payrollNotice');
     if (!box) return;
     const groups = new Map();
@@ -1079,9 +1080,12 @@
       if (notice) groups.set(notice, [...(groups.get(notice) || []), `${who} ${amount.toLocaleString()} 元`]);
     }
     const lines = [...groups].map(([notice, who]) => `${who.join('、')}：${notice}`);
+    const firstFew = (list) => `${list.slice(0, 5).join('、')}${list.length > 5 ? `等 ${list.length} 段` : ''}`;
+    if (unplannedList.length > 0) {
+      lines.unshift(`${firstFew(unplannedList)} 已經計入薪資：員工登記「確定上班」，但還沒轉成班次。沒有來上班的話，請到班表刪掉這段`);
+    }
     if (skippedList.length > 0) {
-      const more = skippedList.length > 5 ? `等 ${skippedList.length} 段` : '';
-      lines.unshift(`${skippedList.slice(0, 5).join('、')}${more} 沒有計入薪資：員工登記過這段時間，但當天已經有其他正式班次。有上班的話，請把這段轉成班次`);
+      lines.unshift(`${firstFew(skippedList)} 沒有計入薪資：員工登記過這段時間，但當天已經有其他正式班次。有上班的話，請把這段轉成班次`);
     }
     box.innerHTML = lines.map((line) => `<div>⚠️ ${safeText(line)}</div>`).join('');
     box.style.display = lines.length > 0 ? 'block' : 'none';
@@ -1298,7 +1302,8 @@
 
   /**
    * 統計一位員工在區間內的工時：
-   * - 同一天有正式班次就只算正式班次，「確定上班」不再重複計算
+   * - 正式班次都算；「確定上班」跟正式班次重疊的不再重複計算，沒重疊的（兩頭班的另一段）照算
+   * - 還沒確定的「可上班」，當天有正式班次就不算
    * - 已核准請假的班次不計工時，另外統計請假時數
    * - 舊資料若有互相重疊的時段，重疊的部分只算一次
    */
@@ -1320,15 +1325,16 @@
     const shiftDays = new Set(shifts.map(dayOf));
     const worked = shifts.filter((s) => s.status !== 'leave').flatMap((s) => clip(s, '正式班次'));
     const leaves = shifts.filter((s) => s.status === 'leave').flatMap((s) => clip(s, '請假')).map(toRecord);
-    const skipped = [];
+    const skipped = [];   // 可能是漏排的班，沒有計入
+    const unplanned = []; // 有計入，但還沒轉成正式班次；沒來上班的話主管要刪掉
     for (const a of mine(payrollAvailsCache)) {
       if (!a.confirmed && !includeUnconfirmed) continue;
       const label = a.confirmed ? '確定上班' : '可上班(未確認)';
       if (!shiftDays.has(dayOf(a))) {
         worked.push(...clip(a, label));
       } else if (!shifts.some((s) => new Date(s.start) < new Date(a.end) && new Date(s.end) > new Date(a.start))) {
-        // 跟正式班次完全不同時段，可能是漏排的班，列在明細提醒主管
-        skipped.push(...clip(a, label).map(toRecord));
+        if (a.confirmed) worked.push(...clip(a, label));
+        (a.confirmed ? unplanned : skipped).push(...clip(a, label).map(toRecord));
       }
     }
 
@@ -1351,6 +1357,7 @@
       records,
       leaves,
       skipped,
+      unplanned,
       workedDays: new Set(records.map((r) => r.dateStr)).size,
       leaveDays: Object.keys(leaveByDay).length,
       leaveHours: Object.values(leaveByDay).reduce((acc, h) => acc + h, 0),
@@ -1464,9 +1471,13 @@
       }
     }
 
-    const skippedList = []; // 有登記但沒有計入的時段
-    const noteSkipped = (u, stats) => skippedList.push(...stats.skipped.map((r) =>
-      `${u.name} ${r.dateStr.slice(5).replace('-', '/')} ${r.startStr}~${r.endStr}`));
+    const skippedList = [];   // 有登記但沒有計入的時段
+    const unplannedList = []; // 有計入但還沒排成班次的時段
+    const noteUnplanned = (u, stats) => {
+      const describe = (r) => `${u.name} ${r.dateStr.slice(5).replace('-', '/')} ${r.startStr}~${r.endStr}`;
+      skippedList.push(...stats.skipped.map(describe));
+      unplannedList.push(...stats.unplanned.map(describe));
+    };
 
     // 計算正職人員薪資
     let fulltimeSubtotalPay = 0;
@@ -1476,7 +1487,7 @@
     const fulltimeRowsHtml = [];
     for (const u of fulltimeUsers) {
       const stats = collectEmployeeShiftsInRange(u.id, rangeStartMs, rangeEndMs, includeUnconfirmed);
-      noteSkipped(u, stats);
+      noteUnplanned(u, stats);
       const effectiveMonthly = (typeof u.monthlySalary === 'number' && !isNaN(u.monthlySalary))
         ? u.monthlySalary
         : defaultMonthly;
@@ -1579,7 +1590,7 @@
     const ptRowsHtml = [];
     for (const u of ptUsers) {
       const stats = collectEmployeeShiftsInRange(u.id, rangeStartMs, rangeEndMs, includeUnconfirmed);
-      noteSkipped(u, stats);
+      noteUnplanned(u, stats);
       const effectiveHourly = (typeof u.hourlyRate === 'number' && !isNaN(u.hourlyRate))
         ? u.hourlyRate
         : defaultHourly;
@@ -1654,7 +1665,7 @@
     }
 
     const withOwnRate = (users, field) => users.filter((u) => typeof u[field] === 'number' && !isNaN(u[field]));
-    renderPayrollNotices(skippedList, [
+    renderPayrollNotices(skippedList, unplannedList, [
       ...(isMinimumWageRate ? [] : [{ who: 'PT 預設時薪', kind: 'hourly', amount: defaultHourly }]),
       ...withOwnRate(ptUsers, 'hourlyRate').map((u) => ({ who: `${u.name} 時薪`, kind: 'hourly', amount: u.hourlyRate })),
       { who: '正職預設月薪', kind: 'monthly', amount: defaultMonthly },
